@@ -12,7 +12,7 @@ import {
   ShoppingCart, ShowerHead, Shovel, Smartphone, Sofa, Soup, Sparkles, SprayCan, Sprout, Store, Sun, Tag, TestTube,
   ToyBrick, Truck, Tv, Users, Utensils, UtensilsCrossed, WashingMachine, Wine, Wrench, Glasses, Droplets,
 } from "lucide-react";
-import { cx } from "./core";
+import { cx, Tip } from "./core";
 
 type Tone = "orange" | "amber" | "rose" | "sky" | "teal" | "emerald" | "violet" | "stone" | "brown";
 const TONES: Record<Tone, [bg: string, fg: string]> = {
@@ -135,11 +135,13 @@ export function PlaceIconPicker({ value, onChange }: { value: string; onChange: 
   return (
     <div className="grid grid-cols-8 gap-1.5">
       {Object.entries(PLACE_GLYPHS).map(([key, def]) => (
-        <button key={key} type="button" title={def.label} onClick={() => onChange(key)}
+        <Tip key={key} text={def.label} delay={450}>
+        <button type="button" onClick={() => onChange(key)}
           className={cx("grid place-items-center rounded-xl p-1.5 transition-colors",
             key === value ? "bg-accent-soft ring-2 ring-accent" : "hover:bg-sunken")}>
           <Glyph def={def} size="md" />
         </button>
+        </Tip>
       ))}
     </div>
   );

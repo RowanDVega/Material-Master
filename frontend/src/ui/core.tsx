@@ -46,10 +46,12 @@ export function IconButton({ label, className, ...rest }: ButtonProps & { label:
   );
 }
 
-export function Tip({ text, children, side = "top" }: { text: ReactNode; children: ReactNode; side?: "top" | "bottom" | "left" | "right" }) {
+/** Hover hint. `delay` (ms) is how long the pointer must rest before it shows — long enough that
+ * sweeping across a list doesn't flash a hint for every row. */
+export function Tip({ text, children, side = "top", delay = 250 }: { text: ReactNode; children: ReactNode; side?: "top" | "bottom" | "left" | "right"; delay?: number }) {
   if (!text) return <>{children}</>;
   return (
-    <RTooltip.Root delayDuration={250}>
+    <RTooltip.Root delayDuration={delay}>
       <RTooltip.Trigger asChild>{children}</RTooltip.Trigger>
       <RTooltip.Portal>
         <RTooltip.Content side={side} sideOffset={6}
