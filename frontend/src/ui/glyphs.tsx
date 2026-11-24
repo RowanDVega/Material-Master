@@ -99,13 +99,14 @@ export const PLACE_GLYPHS: Record<string, Def> = {
   place: { main: MapPin, tone: "stone", label: "通用" },
 };
 
-const SIZES = { xs: [18, 11, 8], sm: [22, 13, 9], md: [30, 17, 11], lg: [44, 24, 15] } as const;
+const SIZES = { xs: [20, 12, 0], sm: [26, 15, 10], md: [32, 18, 12], lg: [44, 24, 15] } as const;
 export type GlyphSize = keyof typeof SIZES;
 
 function Glyph({ def, size = "sm", className, title }: { def: Def; size?: GlyphSize; className?: string; title?: string }) {
   const [box, main, sub] = SIZES[size];
   const [bg, fg] = TONES[def.tone];
-  const Main = def.main, Sub = def.sub;
+  // the companion icon only reads from the small size up; the tiniest tiles show the main icon alone
+  const Main = def.main, Sub = size === "xs" ? undefined : def.sub;
   const shift = Sub ? Math.round(box * 0.08) : 0;
   const style: CSSProperties = { width: box, height: box, background: bg, color: fg };
   return (
