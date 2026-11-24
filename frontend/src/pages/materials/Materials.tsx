@@ -67,7 +67,7 @@ export function MaterialsPage() {
           options={PURCHASE_TABS.map((t) => ({ ...t, count: facets ? (t.value ? count("purchase", t.value) : sum("purchase")) : undefined }))} />
       </PageHeader>
       <Page className="grid items-start gap-6 lg:grid-cols-[188px_1fr]">
-        <aside className="sticky top-4 hidden lg:block">
+        <aside className="sticky top-4 hidden max-h-[calc(100vh-2rem)] overflow-y-auto pb-2 lg:block">
           <FacetList title="分类" value={active.category} onChange={(v) => set({ category: v || null, review: null })}
             allCount={facets ? sum("category") : undefined}
             options={(meta?.categories ?? []).map((c) => ({ value: c.code, label: c.name, hint: c.definition, count: facets ? count("category", c.code) : undefined }))} />
