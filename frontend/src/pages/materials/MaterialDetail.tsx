@@ -7,6 +7,7 @@ import { Archive, ArchiveRestore, ArrowLeft, Ban, ExternalLink, GitMerge, ImageP
 import { api, errorMessage } from "@/lib/api";
 import { dateText, qty } from "@/lib/format";
 import { useMeta } from "@/lib/hooks";
+import { ChipGroup } from "@/ui/facets";
 import type { MaterialSummary, Page, TaskSummary } from "@/lib/types";
 import { Badge, Button, Card, cx, Empty, Field, Input, Segmented, SectionTitle, Select, Skeleton, Textarea } from "@/ui/core";
 import { Dialog, Drawer, Menu, useConfirm } from "@/ui/overlay";
@@ -27,6 +28,7 @@ export function MaterialDetailPage() {
   const navigate = useNavigate();
   const client = useQueryClient();
   const confirm = useConfirm();
+  const { data: meta } = useMeta();
   const { data: m, isLoading } = useQuery({ queryKey: ["material", materialId], queryFn: () => api.get<MaterialFull>(`/api/materials/${materialId}`) });
   const { data: tasks } = useQuery({ queryKey: ["tasks", "by-material", m?.id], enabled: !!m,
     queryFn: () => api.get<Page<TaskSummary>>("/api/tasks", { material_id: m!.id, members: true, page_size: 100 }) });
@@ -104,8 +106,19 @@ export function MaterialDetailPage() {
             <input ref={photoInput} type="file" accept="image/*,.heic,.heif" multiple className="hidden" onChange={(e) => { upload(e.target.files); e.target.value = ""; }} />
           </div>
         </div>
-        {(m.unsuitable || m.reusable || m.food_notice) && (
+        {(m.unsuitable || m.reusable || m.food_notice || m.category_review) && (
           <div className="mt-4 space-y-2">
+            {m.category_review && (
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2 text-[13px] text-amber-900">
+                <span>分类「{m.category_label}」是自动归的，看一眼对不对：</span>
+                <Button size="sm" variant="subtle" loading={mutate.isPending} onClick={() => patch({ confirm_category: true }, "分类已确认")}>没问题</Button>
+                <span className="text-amber-800/70">或改成</span>
+                <Select className="h-7 w-32 text-[12.5px]" value="" onChange={(e) => e.target.value && patch({ category: e.target.value }, "分类已更新")}>
+                  <option value="">选择分类…</option>
+                  {meta?.categories.filter((c) => c.code !== m.category).map((c) => <option key={c.code} value={c.code} title={c.definition}>{c.name}</option>)}
+                </Select>
+              </div>
+            )}
             {m.unsuitable && <Notice tone="rose">不适用：{m.unsuitable_reason || "需更换"}</Notice>}
             {m.reusable && <Notice tone="accent">复用已有，不计入采购{m.reusable_note ? `：${m.reusable_note}` : ""}</Notice>}
             {m.food_notice && <Notice tone="amber">{m.food_notice}</Notice>}
@@ -263,9 +276,11 @@ function EditMaterialDrawer({ material, onClose }: { material: MaterialFull | nu
       footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button variant="primary" loading={save.isPending} onClick={() => save.mutate()}>保存</Button></>}>
       <div className="space-y-4 p-5">
         <Field label="名称" required><Input {...text("name")} /></Field>
+        <Field label="分类"><ChipGroup required value={String(form.category ?? "")} onChange={(v) => setForm({ ...form, category: v })}
+          options={(meta?.categories ?? []).map((c) => ({ value: c.code, label: c.name, hint: c.definition }))} /></Field>
+        <Field label="结构"><ChipGroup required value={String(form.structure ?? "")} onChange={(v) => setForm({ ...form, structure: v })}
+          options={(meta?.structures ?? []).map((st) => ({ value: st.code, label: st.name }))} /></Field>
         <div className="grid grid-cols-2 gap-3">
-          <Field label="类别"><Select {...text("category")}>{meta?.categories.map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}</Select></Field>
-          <Field label="结构"><Select {...text("structure")}>{meta?.structures.map((s) => <option key={s.code} value={s.code}>{s.name}</option>)}</Select></Field>
           <Field label="品牌"><Input {...text("brand")} /></Field>
           <Field label="规格"><Input {...text("spec")} /></Field>
           <Field label="管理人"><Input {...text("manager")} /></Field>

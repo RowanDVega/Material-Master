@@ -20,10 +20,18 @@ def _done(db: Session):
 def list_materials(db: Session = Depends(get_db), q: str = "", category: str | None = None,
                    structure: str | None = None, manager: str | None = None, purchase: str | None = None,
                    has_link: bool | None = None, pose: str | None = None, archived: bool = False,
-                   sort: str = "code", page: int = 1, page_size: int = 50):
+                   review: bool = False, sort: str = "code", page: int = 1, page_size: int = 50):
     stmt = svc.query(db, q=q, category=category, structure=structure, manager=manager, has_link=has_link,
-                     pose=pose, archived=archived, sort=sort)
+                     pose=pose, archived=archived, review=review, sort=sort)
     return svc.page(db, stmt, page, page_size, purchase)
+
+
+@router.get("/facets")
+def facets(db: Session = Depends(get_db), q: str = "", category: str | None = None, structure: str | None = None,
+           manager: str | None = None, purchase: str | None = None, pose: str | None = None, archived: bool = False,
+           review: bool = False):
+    return svc.facets(db, q=q, archived=archived, review=review, category=category, structure=structure,
+                      manager=manager, purchase=purchase, pose=pose)
 
 
 @router.get("/similar")

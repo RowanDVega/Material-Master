@@ -42,7 +42,8 @@ def summary(m: Material, cov: list | None = None, extra: dict | None = None) -> 
     outstanding = sum((c.outstanding for c in cov or []), start=0)
     return {
         "id": str(m.id), "code": code(m), "name": m.name, "category": m.category,
-        "category_label": CATEGORY_BY_CODE[m.category].name, "structure": m.structure,
+        "category_label": CATEGORY_BY_CODE[m.category].name, "category_review": m.category_review,
+        "structure": m.structure,
         "structure_label": STRUCTURES.get(m.structure, m.structure), "brand": m.brand, "spec": m.spec,
         "manager": m.manager, "memo": m.memo, "requires_pose": m.requires_pose, "reusable": m.reusable,
         "unsuitable": m.unsuitable, "unsuitable_reason": m.unsuitable_reason,
@@ -57,13 +58,15 @@ def summary(m: Material, cov: list | None = None, extra: dict | None = None) -> 
 
 def query(db: Session, *, q: str = "", category: str | None = None, structure: str | None = None,
           manager: str | None = None, purchase: str | None = None, has_link: bool | None = None,
-          pose: str | None = None, archived: bool = False, sort: str = "code"):
+          pose: str | None = None, archived: bool = False, review: bool = False, sort: str = "code"):
     stmt = select(Material).where(Material.merged_into_id.is_(None))
     stmt = stmt.where(Material.archived_at.is_not(None) if archived else Material.archived_at.is_(None))
     if category:
         stmt = stmt.where(Material.category == category)
     if structure:
         stmt = stmt.where(Material.structure == structure)
+    if review:
+        stmt = stmt.where(Material.category_review.is_(True))
     if manager is not None:
         stmt = stmt.where(Material.manager == manager)
     if pose in ("yes", "no", "unset"):
@@ -83,6 +86,39 @@ def query(db: Session, *, q: str = "", category: str | None = None, structure: s
     order = {"code": (Material.code.desc(),), "name": (Material.name, Material.code),
              "updated": (Material.updated_at.desc(),)}.get(sort, (Material.code.desc(),))
     return stmt.order_by(*order)
+
+
+FACETS = ("category", "purchase", "structure", "pose", "manager")
+
+
+def facets(db: Session, *, q: str = "", archived: bool = False, review: bool = False, **active) -> dict:
+    """Counts for every filter value. Each facet honours all *other* active filters, so the numbers
+    always say how many rows clicking that value would show."""
+    base = query(db, q=q, archived=archived).order_by(None).subquery()
+    rows = db.execute(select(base.c.id, base.c.category, base.c.structure, base.c.manager, base.c.requires_pose,
+                             base.c.category_review)).all()
+    cov = coverage.by_material(db, {r.id for r in rows}) if rows else {}
+
+    def values(r) -> dict:
+        pose = "unset" if r.requires_pose is None else ("yes" if r.requires_pose else "no")
+        return {"category": r.category, "purchase": coverage.material_status(cov.get(r.id)),
+                "structure": r.structure, "pose": pose, "manager": r.manager}
+
+    out: dict[str, dict[str, int]] = {f: {} for f in FACETS}
+    total = review_count = 0
+    for r in rows:
+        v = values(r)
+        misses = [f for f in FACETS if active.get(f) not in (None, "") and v[f] != active[f]]
+        if review and not r.category_review:
+            misses.append("review")
+        if not misses:
+            total += 1
+        if r.category_review and not [f for f in misses if f not in ("category", "review")]:
+            review_count += 1
+        for f in FACETS:
+            if not misses or misses == [f]:
+                out[f][v[f]] = out[f].get(v[f], 0) + 1
+    return {"total": total, "review": review_count, **out}
 
 
 def page(db: Session, stmt, page_no: int, page_size: int, purchase: str | None = None) -> dict:
@@ -131,7 +167,7 @@ def detail(db: Session, material_id) -> dict:
     result = summary(m, cov, {
         "notes": m.notes, "provenance": m.provenance, "aliases": aliases, "links": links, "merged": merged,
         "photos": photos, "mesh_path": m.mesh_path, "reusable_note": m.reusable_note,
-        "food_notice": FOOD_NOTICE if m.category == "food_props" else "", "usage_by_area": usage,
+        "food_notice": FOOD_NOTICE if m.category == "food" else "", "usage_by_area": usage,
         "requested_id": str(material_id),
     })
     return result
@@ -194,7 +230,7 @@ def _fields(payload: dict, partial: bool = False) -> dict:
         out["name"] = name
     if not partial or "category" in payload:
         if payload.get("category") not in CATEGORY_BY_CODE:
-            raise invalid("请选择标准类别（12 类之一）。")
+            raise invalid("请选择分类。")
         out["category"] = payload["category"]
     if not partial or "structure" in payload:
         if payload.get("structure") not in STRUCTURES:
@@ -253,6 +289,10 @@ def update_material(db: Session, material_id, payload: dict, actor: str) -> Mate
     before = {k: getattr(m, k) for k in fields}
     for k, v in fields.items():
         setattr(m, k, v)
+    if m.category_review and ("category" in fields and fields["category"] != before["category"]
+                              or payload.get("confirm_category")):
+        m.category_review = False
+        fields["category_review"], before["category_review"] = False, True
     if "aliases" in payload:
         _set_aliases(db, m, payload["aliases"])
     m.version += 1

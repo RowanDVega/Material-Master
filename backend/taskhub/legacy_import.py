@@ -25,10 +25,10 @@ from sqlalchemy import create_engine, insert, text
 
 from . import models as m
 
-from .enums import CATEGORIES, FOOD_NOTICE
+from .category_map import LEGACY_CODES, new_category
 
 EXPECTED_LEGACY_REVISION = "material_manager_v1"
-LEGACY_CATEGORY = {uuid5(NAMESPACE_URL, "material-graph:fixed-category:v1:" + c.code): c.code for c in CATEGORIES}
+LEGACY_CATEGORY = {uuid5(NAMESPACE_URL, "material-graph:fixed-category:v1:" + c): c for c in LEGACY_CODES}
 PROVENANCE_PREFIXES = ("旧系统导入", "本批原表建档", "任务设计CSV导入", "2026-11-12漏导入", "分类复核")
 LEGACY_FOOD_NOTICE = "食品道具政策：统一使用塑料仿真道具。"
 NOW = datetime.now(timezone.utc)
@@ -133,12 +133,19 @@ class Importer:
 
     def materials(self, src, dst):
         legacy = rows(src, "select * from materials order by created_at, id")
+        via_map = via_fallback = 0
         for code, r in enumerate(legacy, start=1):
+            old = LEGACY_CATEGORY[r["category_id"]]
+            category, review, from_map = new_category(r["id"], old)
+            if not r["merged_into_id"]:
+                via_map += from_map
+                via_fallback += not from_map
             notes, provenance = split_notes(r["notes"])
             spec = "；".join(p for p in (r["specification"], r["model"] and f"型号 {r['model']}",
                                          r["composition"] and f"材质 {r['composition']}") if p)
             dst.execute(insert(m.Material), dict(
-                id=r["id"], code=code, name=r["name"], category=LEGACY_CATEGORY[r["category_id"]],
+                id=r["id"], code=code, name=r["name"], category=category, legacy_category=old,
+                category_review=review and not r["merged_into_id"],
                 structure=r["structure_type"], brand=r["brand"] or "", spec=spec, notes=notes,
                 memo=r["memo"] or "", manager=r["manager"] or "", provenance=provenance,
                 requires_pose=r["requires_pose"], reusable=r["reusable"], unsuitable=r["unsuitable"],
@@ -149,6 +156,10 @@ class Importer:
             if r["merged_into_id"]:
                 dst.execute(text("update materials set merged_into_id=:t where id=:i"),
                             dict(t=r["merged_into_id"], i=r["id"]))
+        for _ in range(5):  # merged materials follow the category of what they were merged into
+            dst.execute(text("update materials m set category = t.category from materials t "
+                             "where m.merged_into_id = t.id and m.category is distinct from t.category"))
+        self.notes.append(f"分类：{via_map} 个物料按映射表归类，{via_fallback} 个按旧类别兜底（已标记待确认）")
         aliases = rows(src, "select * from material_aliases")
         seen = set()
         for r in aliases:

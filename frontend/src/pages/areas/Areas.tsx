@@ -17,7 +17,7 @@ export function AreasPage() {
   const [create, setCreate] = useState(false);
   return (
     <>
-      <PageHeader title="场景" subtitle="场景区是任务和采购的大分组，每个区下有若干具体场景。"
+      <PageHeader title="场景" subtitle="场景区下面是具体场景，任务和采购都按场景区汇总。"
         actions={<Button icon={<Plus className="size-4" />} onClick={() => setCreate(true)}>新建场景区</Button>} />
       <Page>
         <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">

@@ -85,8 +85,8 @@ class AI:
         catalog = [{"code": c.code, "name": c.name, "definition": c.definition} for c in CATEGORIES]
         result = self._call(
             "classify_material", parameters,
-            "你是物料目录助手。" + CATEGORY_RULES + " 正常物料返回 outcome=category 和类别代码；活体生物返回 unsupported；"
-            "无法判断本体时返回 needs_information。食品名称按塑料食品仿真道具归类。",
+            "你是物料分类助手。" + CATEGORY_RULES + " 正常物料返回 outcome=category 和分类代码；活体动物返回 unsupported；"
+            "完全看不出是什么东西时返回 needs_information。reason 用一句大白话说明理由。",
             {"material": {"name": name, "spec": spec, "brand": brand, "notes": notes[:500]}, "categories": catalog})
         outcome = result.get("outcome")
         reason = str(result.get("reason", ""))[:1000]

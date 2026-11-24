@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -8,7 +8,7 @@ import { relativeTime } from "@/lib/format";
 import { useAreas, useDebounced } from "@/lib/hooks";
 import type { Page as PageData, TaskStatus, TaskSummary } from "@/lib/types";
 import { Page, PageHeader } from "@/shell/Shell";
-import { Badge, Button, Checkbox, cx, Empty, Input, Pagination, Segmented, Select, Skeleton, Stars, Tip } from "@/ui/core";
+import { Badge, Button, Checkbox, cx, Empty, Input, Pagination, Segmented, Skeleton, Stars, Tip } from "@/ui/core";
 import { Dialog } from "@/ui/overlay";
 import { CollectionBadge, TaskStatusBadge } from "@/ui/status";
 
@@ -42,7 +42,6 @@ export function TasksPage() {
   useEffect(() => { if ((params.get("q") ?? "") !== query) set({ q: query || null }); }, [query]); // eslint-disable-line
 
   const { data: areas } = useAreas();
-  const scenes = useMemo(() => areas?.find((a) => a.id === area)?.scenes ?? [], [areas, area]);
   const statuses = STATUS_TABS.find((t) => t.value === tab)?.statuses ?? [];
   const filters = { q: query, status: statuses, area_id: area, scene_id: scene, kind, collection, sort, archived, page, page_size: 50 };
   const { data, isLoading } = useQuery({
@@ -65,7 +64,7 @@ export function TasksPage() {
 
   return (
     <>
-      <PageHeader title="任务" subtitle="每个任务包含双语步骤和所需物料；审核通过后正式发布，物料备齐即可领取采集。"
+      <PageHeader title="任务" subtitle="任务含中英文步骤和所需物料。审核通过后发布，物料到齐就能领取采集。"
         actions={<>
           <Button icon={<Layers className="size-4" />} onClick={() => navigate("/tasks/new-combo")}>新建组合</Button>
           <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => navigate("/tasks/new")}>新建任务</Button>
@@ -79,37 +78,45 @@ export function TasksPage() {
             }))} />
         </div>
       </PageHeader>
-      <Page className="space-y-4 pb-28">
+      <Page className="grid items-start gap-6 pb-28 lg:grid-cols-[188px_1fr]">
+        <aside className="sticky top-4 hidden max-h-[calc(100vh-2rem)] overflow-y-auto lg:block">
+          <div className="label mb-1.5 px-2.5">场景区</div>
+          <nav className="space-y-0.5">
+            <RailItem active={!area} onClick={() => set({ area: null, scene: null })} label="全部" />
+            {areas?.filter((a) => !a.archived).map((a) => (
+              <div key={a.id}>
+                <RailItem active={area === a.id && !scene} onClick={() => set({ area: area === a.id && !scene ? null : a.id, scene: null })}
+                  label={a.name} count={a.stats.total} />
+                {area === a.id && a.scenes.length > 0 && (
+                  <div className="my-0.5 ml-3 border-l border-line pl-1.5">
+                    {a.scenes.map((s) => (
+                      <RailItem key={s.id} small active={scene === s.id} onClick={() => set({ scene: scene === s.id ? null : s.id })}
+                        label={s.name} count={s.task_count} />
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </nav>
+        </aside>
+        <div className="min-w-0 space-y-3">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative w-64">
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
             <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="名称、编号、提交者、步骤…" className="pl-9" />
           </div>
-          <Select value={area} onChange={(e) => set({ area: e.target.value || null, scene: null })} className="w-40">
-            <option value="">全部场景区</option>
-            {areas?.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-          </Select>
-          {area && (
-            <Select value={scene} onChange={(e) => set({ scene: e.target.value || null })} className="w-36">
-              <option value="">全部场景</option>
-              {scenes.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </Select>
-          )}
-          <Select value={kind} onChange={(e) => set({ kind: e.target.value || null })} className="w-32">
-            <option value="">全部类型</option><option value="single">普通任务</option><option value="combo">组合任务</option>
-          </Select>
+          <Segmented size="sm" value={kind} onChange={(v) => set({ kind: v || null })}
+            options={[{ value: "", label: "全部" }, { value: "single", label: "普通任务" }, { value: "combo", label: "组合任务" }]} />
           {tab === "published" && (
-            <Select value={collection} onChange={(e) => set({ collection: e.target.value || null })} className="w-32">
-              <option value="">全部采集状态</option><option value="ready">可领取</option><option value="blocked">物料未齐</option>
-              <option value="claimed">已领取</option><option value="done">已完成</option>
-            </Select>
+            <Segmented size="sm" value={collection} onChange={(v) => set({ collection: v || null })}
+              options={[{ value: "", label: "全部" }, { value: "ready", label: "可领取" }, { value: "blocked", label: "物料未齐" },
+                { value: "claimed", label: "已领取" }, { value: "done", label: "已完成" }]} />
           )}
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex items-center gap-3">
             <Checkbox checked={archived} onChange={(v) => set({ archived: v ? "1" : null })} label={<span className="text-[13px] text-ink-2">已归档</span>} />
-            <Select value={sort} onChange={(e) => set({ sort: e.target.value })} className="w-32">
-              <option value="updated">最近更新</option><option value="created">最近创建</option>
-              <option value="code">编号</option><option value="score">评分高优先</option><option value="name">名称</option>
-            </Select>
+            <Segmented size="sm" value={sort} onChange={(v) => set({ sort: v === "updated" ? null : v })}
+              options={[{ value: "updated", label: "最近更新" }, { value: "created", label: "最近创建" }, { value: "code", label: "编号" },
+                { value: "score", label: "评分" }, { value: "name", label: "名称" }]} />
           </div>
         </div>
 
@@ -184,9 +191,22 @@ export function TasksPage() {
           )}
         </div>
         {data && <Pagination page={data.page} pageSize={data.page_size} total={data.total} onChange={(p) => set({ page: String(p) })} />}
+        </div>
       </Page>
       <SelectionBar selected={selected} onClear={() => setSelected(new Map())} />
     </>
+  );
+}
+
+function RailItem({ label, count, active, onClick, small }: { label: string; count?: number; active: boolean; onClick: () => void; small?: boolean }) {
+  return (
+    <button type="button" onClick={onClick}
+      className={cx("flex w-full items-center justify-between gap-2 rounded-lg px-2.5 text-left transition-colors",
+        small ? "py-1 text-[12.5px]" : "py-1.5 text-[13px]",
+        active ? "bg-accent-soft font-medium text-accent-ink" : "text-ink-2 hover:bg-sunken hover:text-ink")}>
+      <span className="truncate">{label}</span>
+      {count !== undefined && <span className={cx("num text-[12px]", active ? "text-accent-ink/70" : "text-ink-3")}>{count}</span>}
+    </button>
   );
 }
 

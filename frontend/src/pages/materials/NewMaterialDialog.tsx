@@ -5,8 +5,9 @@ import { Sparkles } from "lucide-react";
 import { api, ApiError, errorMessage } from "@/lib/api";
 import { useDebounced, useMeta } from "@/lib/hooks";
 import type { MaterialSummary } from "@/lib/types";
-import { Badge, Button, Field, Input, Segmented, Select, Spinner, Textarea } from "@/ui/core";
+import { Badge, Button, Field, Input, Segmented, Spinner, Textarea } from "@/ui/core";
 import { Dialog } from "@/ui/overlay";
+import { ChipGroup } from "@/ui/facets";
 import { PurchaseBadge } from "@/ui/status";
 
 const EMPTY = { name: "", category: "", structure: "rigid", brand: "", spec: "", manager: "", notes: "",
@@ -55,7 +56,7 @@ export function NewMaterialDialog({ open, onOpenChange, initialName = "", onPick
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange} title="新建物料" width={880}
-      description="同一款物料只保留一条；不同店铺的链接请加到已有物料上。"
+      description="同一款物料只建一条，其他店铺的链接加到已有物料上就行。"
       footer={duplicates ? <>
         <span className="mr-auto text-[12.5px] text-amber-700">物料库中有同名物料，确定不是同一款吗？</span>
         <Button variant="ghost" onClick={() => setDuplicates(null)}>返回修改</Button>
@@ -69,22 +70,19 @@ export function NewMaterialDialog({ open, onOpenChange, initialName = "", onPick
           <Field label="物料名称" required hint="写具体的物品名，如“尖嘴钳”，规格写在下面">
             <Input autoFocus value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="例如：不锈钢汤勺" />
           </Field>
+          <Field label={<span className="flex items-center gap-2">分类<span className="text-rose-600">*</span>
+            {meta?.ai_enabled && <button type="button" disabled={!form.name.trim() || suggest.isPending} onClick={() => suggest.mutate()}
+              className="inline-flex items-center gap-1 text-[12px] font-medium text-accent hover:underline disabled:opacity-40">
+              {suggest.isPending ? <Spinner className="size-3" /> : <Sparkles className="size-3" />}AI 建议</button>}</span>}
+            hint={aiReason || undefined}>
+            <ChipGroup required value={form.category} onChange={(v) => set({ category: v })}
+              options={(meta?.categories ?? []).map((c) => ({ value: c.code, label: c.name, hint: c.definition }))} />
+          </Field>
+          <Field label="结构" required>
+            <ChipGroup required value={form.structure} onChange={(v) => set({ structure: v })}
+              options={(meta?.structures ?? []).map((st) => ({ value: st.code, label: st.name }))} />
+          </Field>
           <div className="grid grid-cols-2 gap-3">
-            <Field label={<span className="flex items-center justify-between">标准类别<span className="text-rose-600">*</span>
-              {meta?.ai_enabled && <button type="button" disabled={!form.name.trim() || suggest.isPending} onClick={() => suggest.mutate()}
-                className="ml-auto inline-flex items-center gap-1 text-[12px] font-medium text-accent hover:underline disabled:opacity-40">
-                {suggest.isPending ? <Spinner className="size-3" /> : <Sparkles className="size-3" />}AI 建议</button>}</span>}
-              hint={aiReason || undefined}>
-              <Select value={form.category} onChange={(e) => set({ category: e.target.value })}>
-                <option value="">选择类别…</option>
-                {meta?.categories.map((c) => <option key={c.code} value={c.code} title={c.definition}>{c.name}</option>)}
-              </Select>
-            </Field>
-            <Field label="结构类型" required>
-              <Select value={form.structure} onChange={(e) => set({ structure: e.target.value })}>
-                {meta?.structures.map((s) => <option key={s.code} value={s.code}>{s.name}</option>)}
-              </Select>
-            </Field>
             <Field label="品牌"><Input value={form.brand} onChange={(e) => set({ brand: e.target.value })} /></Field>
             <Field label="规格"><Input value={form.spec} onChange={(e) => set({ spec: e.target.value })} placeholder="尺寸、型号、颜色…" /></Field>
           </div>

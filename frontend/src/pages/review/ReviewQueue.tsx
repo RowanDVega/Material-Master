@@ -42,7 +42,7 @@ export function ReviewQueuePage() {
 
   return (
     <>
-      <PageHeader title="审核" subtitle="领取后独占 1 小时；通过时为每个物料确认是否需要估计 pose，评分可选。"
+      <PageHeader title="审核" subtitle="领取后 1 小时内归你处理。通过时逐个确认物料是否需要 pose，评分可选。"
         actions={<Button variant="primary" size="lg" icon={account ? <Play className="size-4" /> : <Lock className="size-4" />} onClick={() => start()}
           disabled={!!account && !stats?.pending}>
           {account ? "开始连续审核" : "登录后开始审核"}

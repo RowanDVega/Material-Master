@@ -189,7 +189,7 @@ export function TaskEditorPage() {
                       <span className="truncate text-[13.5px] font-medium">{line.name}</span>
                       {line.reuse ? <Badge tone="accent"><Recycle className="size-3" />复用已有</Badge> : <PurchaseBadge status={line.status} />}
                     </div>
-                    <div className="truncate text-[12px] text-ink-3">{line.code} · {line.category}{line.spec ? ` · ${line.spec}` : ""}</div>
+                    <div className="truncate text-[12px] text-ink-3">{line.code} · {meta?.categories.find((c) => c.code === line.category)?.name ?? line.category}{line.spec ? ` · ${line.spec}` : ""}</div>
                   </div>
                   <Input type="number" min={0.001} step="any" value={line.quantity} className="h-8 w-20 text-right"
                     onChange={(e) => setLines(lines.map((l) => l.material_id === line.material_id ? { ...l, quantity: Number(e.target.value) } : l))} />

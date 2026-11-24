@@ -44,7 +44,7 @@ export function PurchasingPage() {
 
   return (
     <>
-      <PageHeader title="采购" subtitle="采购需求由已发布任务自动计算：区内各任务用量相加，物料在各区之间共用，按需要量最大的区准备。"
+      <PageHeader title="采购" subtitle="根据已发布的任务自动算出要买什么：同一区的用量相加，各区共用物料，按用量最多的区备货。"
         actions={<>
           <Button icon={<Upload className="size-4" />} onClick={() => setImportOpen(true)}>上传采购表</Button>
           <Button variant="primary" icon={<Download className="size-4" />} onClick={() => setExportOpen(true)}>导出采购表</Button>

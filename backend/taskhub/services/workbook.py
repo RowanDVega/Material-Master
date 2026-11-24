@@ -43,7 +43,7 @@ from .common import num
 FORMAT = "taskhub-purchase-v1"
 META = "_meta"
 SHARED = "共享物料"
-HEADERS = ["编号", "物料", "类别", "规格", "购买链接", "待购数量", "单位", "状态", "实物照片", "采购日期", "实际数量", "备注", "_key"]
+HEADERS = ["编号", "物料", "分类", "规格", "购买链接", "待购数量", "单位", "状态", "实物照片", "采购日期", "实际数量", "备注", "_key"]
 COL_STATUS, COL_PHOTO, COL_DATE, COL_QTY, COL_NOTE, COL_KEY = 8, 9, 10, 11, 12, 13  # 1-based
 STATUSES = {"已采购": "purchase", "不适用": "unsuitable", "复用已有": "reuse"}
 MAX_FILE = 40 * 1024 * 1024
@@ -96,7 +96,7 @@ def export(db: Session, area_ids: list[UUID]) -> tuple[bytes, str]:
     book = Workbook()
     book.remove(book.active)
     meta_rows: dict[str, dict] = {}
-    header_fill = PatternFill("solid", fgColor="0F766E")
+    header_fill = PatternFill("solid", fgColor="C96442")
     fill_in = PatternFill("solid", fgColor="F3FAF8")
     thin = Side(style="thin", color="E6E3DC")
     sheets = [(a.name, a.id) for a in selected] + ([(SHARED, None)] if per_sheet[None] else [])
@@ -125,7 +125,7 @@ def export(db: Session, area_ids: list[UUID]) -> tuple[bytes, str]:
             r = ws.max_row
             if link:
                 ws.cell(r, 5).hyperlink = link.url
-                ws.cell(r, 5).font = Font(color="0F766E", underline="single")
+                ws.cell(r, 5).font = Font(color="C96442", underline="single")
             ws.row_dimensions[r].height = 60
             for col in range(1, 13):
                 cell = ws.cell(r, col)

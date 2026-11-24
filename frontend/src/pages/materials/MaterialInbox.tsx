@@ -26,7 +26,7 @@ export function MaterialInboxPage() {
   const { data: pairs } = useQuery({ queryKey: ["materials", "duplicates"], queryFn: () => api.get<Pair[]>("/api/materials/duplicates") });
   return (
     <>
-      <PageHeader title="物料待处理" subtitle="需要人来判断的物料：是不是同一款，由你决定，系统不会自动合并。">
+      <PageHeader title="物料待处理" subtitle="可能重复的物料由你来判断，系统不会自动合并。">
         <Segmented value={tab} onChange={(v) => setParams(v === "drafts" ? {} : { tab: v })} options={[
           { value: "drafts", label: "待确认的新物料", count: drafts?.length },
           { value: "duplicates", label: "疑似重复", count: pairs?.length },
@@ -63,7 +63,7 @@ function Drafts({ drafts }: { drafts?: Draft[] }) {
               </div>
               <div className="flex items-center gap-2">
                 <Select value={category[d.id] ?? ""} onChange={(e) => setCategory({ ...category, [d.id]: e.target.value })} className="h-8 w-36 text-[13px]">
-                  <option value="">选择类别…</option>{meta?.categories.map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}
+                  <option value="">选择分类…</option>{meta?.categories.map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}
                 </Select>
                 <Button size="sm" icon={<Plus className="size-3.5" />} disabled={!category[d.id]} loading={resolve.isPending}
                   onClick={() => resolve.mutate({ id: d.id, body: { action: "create", material: { name: d.data.name, brand: d.data.brand ?? "", spec: d.data.specification ?? "",

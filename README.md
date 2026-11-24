@@ -11,7 +11,7 @@
 ```
 backend/taskhub/
   models.py            数据表（全部集中在这里）
-  enums.py             12 个固定物料类别、结构类型、任务状态
+  enums.py             物料分类（日常品类）、结构类型、任务状态
   services/            业务逻辑：tasks / task_writes / reviews / materials / coverage / purchasing / workbook / files / ai
   api/                 HTTP 接口；compat_v1.py 是给 8765 采集后端用的旧接口
   legacy_import.py     从旧 material-graph 数据库整体迁移，附带对账报告
@@ -63,7 +63,7 @@ ops/taskhub backup
 - ⌘K 可以全局搜索任务、物料和场景。
 
 **保留的已确认规则**
-- 物料类别固定 12 类；审核员必须登录，领取后独占 1 小时；只有通过时才能评分；退回必须填写原因。
+- 物料按日常品类分类（食品饮料、厨房餐具、文具办公…），旧的 12 类保留在 legacy_category 可追溯；审核员必须登录，领取后独占 1 小时；只有通过时才能评分；退回必须填写原因。
 - 已通过的任务修改后仍保持通过，但已发布的会退回到待发布。
 - 组合任务：成员直接归入组合，不复制；组合作为一个整体发布和领取。
 - 英文可以留空，提交时由 GLM 自动补译。

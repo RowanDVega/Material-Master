@@ -114,3 +114,34 @@ def test_workbook_rejects_foreign_file(client):
     assert r.status_code == 422
     r = client.post("/api/purchasing/workbook/preview", files={"file": ("x.xlsx", b"not a zip")})
     assert r.status_code == 422
+
+
+def test_facets_count_each_dimension_against_the_other_filters(client, app, seed):
+    from sqlalchemy import text
+    with app.state.db.engine.begin() as conn:
+        conn.execute(text("update materials set category='kitchen', requires_pose=true where name='杯子'"))
+        conn.execute(text("update materials set category_review=true where name in ('杯子', '抹布')"))
+    f = client.get("/api/materials/facets").json()
+    assert f["total"] == 4 and f["category"] == {"tools": 3, "kitchen": 1} and f["review"] == 2
+    # choosing a category narrows the other facets but not the category list itself
+    f = client.get("/api/materials/facets", params={"category": "tools"}).json()
+    assert f["total"] == 3 and f["category"] == {"tools": 3, "kitchen": 1}
+    assert f["pose"] == {"unset": 3} and f["review"] == 2  # review spans all categories (clicking it clears the category)
+    page = client.get("/api/materials", params={"review": True}).json()
+    assert {m["name"] for m in page["items"]} == {"杯子", "抹布"}
+
+
+def test_category_review_clears_on_change_or_confirm(client, app, seed):
+    from sqlalchemy import text
+    with app.state.db.engine.begin() as conn:
+        conn.execute(text("update materials set category_review=true"))
+    m = client.get(f"/api/materials/{seed['m'][0]}").json()
+    assert m["category_review"] is True
+    m = client.patch(f"/api/materials/{m['id']}", json={"manager": "张三", "category": m["category"],
+                                                       "expected_version": m["version"]}).json()
+    assert m["category_review"] is True  # saving other fields is not a confirmation
+    m = client.patch(f"/api/materials/{m['id']}", json={"confirm_category": True, "expected_version": m["version"]}).json()
+    assert m["category_review"] is False
+    other = client.get(f"/api/materials/{seed['m'][1]}").json()
+    other = client.patch(f"/api/materials/{other['id']}", json={"category": "kitchen", "expected_version": other["version"]}).json()
+    assert other["category_review"] is False and other["category_label"] == "厨房餐具"

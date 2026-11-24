@@ -35,7 +35,7 @@ export interface TaskDetail extends TaskSummary {
 }
 
 export interface MaterialSummary {
-  id: string; code: string; name: string; category: string; category_label: string;
+  id: string; code: string; name: string; category: string; category_label: string; category_review?: boolean;
   structure: string; structure_label: string; brand: string; spec: string; manager: string; memo: string;
   requires_pose: boolean | null; reusable: boolean; unsuitable: boolean; unsuitable_reason: string;
   archived: boolean; merged_into_id: string | null;
@@ -60,3 +60,9 @@ export interface Meta {
 }
 
 export interface Account { id: string; username: string }
+
+export interface MaterialFacets {
+  total: number; review: number;
+  category: Record<string, number>; purchase: Record<string, number>; structure: Record<string, number>;
+  pose: Record<string, number>; manager: Record<string, number>;
+}

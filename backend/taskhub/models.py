@@ -97,6 +97,10 @@ class Material(Base):
     code: Mapped[int] = mapped_column(Integer, material_code_seq, server_default=material_code_seq.next_value(), unique=True)
     name: Mapped[str] = mapped_column(String(300))
     category: Mapped[str] = mapped_column(String(20))
+    # True when the category was assigned automatically and nobody has confirmed it yet.
+    category_review: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # Category under the retired 12-class scheme, kept for traceability (empty for new materials).
+    legacy_category: Mapped[str] = mapped_column(String(20), default="", server_default="")
     structure: Mapped[str] = mapped_column(String(20), default="rigid")
     brand: Mapped[str] = mapped_column(String(200), default="")
     spec: Mapped[str] = mapped_column(Text, default="")
