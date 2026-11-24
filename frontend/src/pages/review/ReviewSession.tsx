@@ -61,8 +61,10 @@ export function ReviewSessionPage() {
       setPoses(Object.fromEntries(r.review.snapshot.materials
         .map((m) => [m.material_id, r.review!.pose_current[m.material_id] ?? m.requires_pose] as const)
         .filter(([, v]) => v !== null && v !== undefined)) as Record<string, boolean>);
-      setScore(null);
-      setComment("");
+      // Start from the AI pre-review (when it matches this version); the reviewer edits or overrides it.
+      const ai = r.review.ai_review && !r.review.ai_review.stale ? r.review.ai_review : null;
+      setScore(ai?.score ?? null);
+      setComment(ai?.comment ?? "");
       setState("ready");
     } catch (e) {
       toast.error(errorMessage(e));
@@ -242,6 +244,9 @@ export function ReviewSessionPage() {
             <div className="flex items-center gap-2.5">
               <span className="text-[12.5px] text-ink-3">评分</span>
               <Stars value={score} onChange={setScore} size={20} />
+              {review.ai_review && !review.ai_review.stale && score === review.ai_review.score && comment === review.ai_review.comment && (
+                <span className="text-[11.5px] text-violet-700">已按 AI 预审预填</span>
+              )}
             </div>
             <Textarea ref={commentRef} rows={1} value={comment} onChange={(e) => setComment(e.target.value)}
               placeholder="审核意见（退回时必填）" className="min-h-9 flex-1 resize-none py-1.5" />
