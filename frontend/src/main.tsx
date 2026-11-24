@@ -9,6 +9,11 @@ import { Shell } from "./shell/Shell";
 import { ConfirmProvider } from "./ui/overlay";
 import { DashboardPage } from "./pages/Dashboard";
 import { TasksPage } from "./pages/Tasks";
+import { TaskDetailPage } from "./pages/tasks/TaskDetail";
+import { TaskEditorPage } from "./pages/tasks/TaskEditor";
+import { ComboEditorPage } from "./pages/tasks/ComboEditor";
+import { ReviewQueuePage } from "./pages/review/ReviewQueue";
+import { ReviewSessionPage } from "./pages/review/ReviewSession";
 
 const client = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 10_000 } },
@@ -23,9 +28,14 @@ const router = createBrowserRouter([
     children: [
       { path: "/", element: <DashboardPage /> },
       { path: "/tasks", element: <TasksPage /> },
-      { path: "/tasks/*", element: <Placeholder title="任务详情" /> },
+      { path: "/tasks/new", element: <TaskEditorPage /> },
+      { path: "/tasks/new-combo", element: <ComboEditorPage /> },
+      { path: "/tasks/:taskId", element: <TaskDetailPage /> },
+      { path: "/tasks/:taskId/edit", element: <TaskEditorPage /> },
+      { path: "/tasks/:taskId/combo", element: <ComboEditorPage /> },
       { path: "/areas/*", element: <Placeholder title="场景" /> },
-      { path: "/review/*", element: <Placeholder title="审核" /> },
+      { path: "/review", element: <ReviewQueuePage /> },
+      { path: "/review/session", element: <ReviewSessionPage /> },
       { path: "/materials/*", element: <Placeholder title="物料" /> },
       { path: "/purchasing", element: <Placeholder title="采购" /> },
     ],

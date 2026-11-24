@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from sqlalchemy import text
@@ -51,7 +52,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(AppError)
     async def app_error(_, exc: AppError):
-        return JSONResponse({"error": {"code": exc.code, "message": exc.message, "details": exc.details}},
+        return JSONResponse(jsonable_encoder({"error": {"code": exc.code, "message": exc.message, "details": exc.details}}),
                             status_code=exc.status)
 
     @app.exception_handler(RequestValidationError)

@@ -1,0 +1,116 @@
+import io
+from datetime import date
+
+from openpyxl import load_workbook
+from openpyxl.drawing.image import Image as XLImage
+from PIL import Image
+
+from conftest import approve, task_payload
+
+
+def test_material_duplicate_guard_and_merge(client, app, reviewer, seed):
+    body = {"name": "剪刀", "category": "tools", "structure": "single_hinge"}
+    r = client.post("/api/materials", json=body)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "possible_duplicate"
+    assert r.json()["error"]["details"]["candidates"][0]["id"] == seed["m"][0]
+    dup = client.post("/api/materials", json=body | {"confirm_distinct": True,
+                                                     "links": [{"kind": "online", "url": "https://shop.example/x"}]}).json()
+    assert dup["code"] == "M0005" and dup["links"][0]["url"] == "https://shop.example/x"
+    bad = client.post("/api/materials", json=body | {"name": "新剪刀", "links": [{"kind": "online", "url": "nope"}]})
+    assert bad.status_code == 422
+
+    # both used in one task → quantities add up on merge
+    t = client.post("/api/tasks", json=task_payload(seed, materials=[
+        {"material_id": seed["m"][0], "quantity": 1}, {"material_id": dup["id"], "quantity": 2}])).json()
+    client.post("/api/purchasing/purchases", json={"material_id": dup["id"], "quantity": 3, "purchased_on": "2026-11-01"})
+    merged = client.post(f"/api/materials/{dup['id']}/merge", json={"target_id": seed["m"][0]}).json()
+    assert merged["id"] == seed["m"][0] and merged["merged"][0]["id"] == dup["id"]
+    assert len(merged["links"]) == 1
+    assert client.get(f"/api/materials/{dup['id']}").json()["id"] == seed["m"][0]  # old id resolves
+    lines = client.get(f"/api/tasks/{t['id']}").json()["materials"]
+    assert len(lines) == 1 and lines[0]["quantity"] == 3
+    purchases = client.get("/api/purchasing/purchases", params={"material_id": seed["m"][0]}).json()
+    assert purchases[0]["quantity"] == 3
+    assert client.post(f"/api/materials/{dup['id']}/merge", json={"target_id": seed["m"][1]}).status_code == 422
+
+
+def _png() -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 30), (15, 118, 110)).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_workbook_round_trip(client, reviewer, app, seed):
+    rev = reviewer()
+    m = seed["m"]
+    specs = [("a1", [(m[0], 2), (m[1], 1)]), ("a2", [(m[0], 1), (m[2], 1)])]
+    for area, lines in specs:
+        t = client.post("/api/tasks", json=task_payload(seed, area=area, materials=[{"material_id": a, "quantity": q} for a, q in lines])).json()
+        t = approve(client, rev, t["id"])
+        client.post("/api/tasks/publication", json={"published": True, "tasks": [{"task_id": t["id"], "expected_version": t["version"]}]})
+
+    r = client.post("/api/purchasing/workbook/export", json={"area_ids": [seed["a1"], seed["a2"]]})
+    assert r.status_code == 200, r.text
+    assert "filename*=UTF-8''" in r.headers["content-disposition"]
+    book = load_workbook(io.BytesIO(r.content))
+    assert book.sheetnames == ["餐厨区", "办公区", "共享物料", "_meta"]
+    assert book["_meta"].sheet_state == "hidden"
+    shared = book["共享物料"]
+    assert shared.cell(2, 2).value == "剪刀" and shared.cell(2, 6).value == 2  # max(2, 1)
+    cup = book["餐厨区"]
+    assert cup.cell(2, 2).value == "杯子"
+
+    # fill: scissors bought (with photo), cup unsuitable, stapler blank
+    shared.cell(2, 8).value = "已采购"
+    shared.cell(2, 10).value = "2026.11.9"
+    img = XLImage(io.BytesIO(_png()))
+    shared.add_image(img, "I2")
+    cup.cell(2, 8).value = "不适用"
+    out = io.BytesIO()
+    book.save(out)
+    data = out.getvalue()
+
+    pv = client.post("/api/purchasing/workbook/preview", files={"file": ("x.xlsx", data)}).json()
+    actions = {(row["sheet"], row["name"]): row for row in pv["rows"]}
+    assert actions[("共享物料", "剪刀")]["action"] == "purchase"
+    assert actions[("共享物料", "剪刀")]["photo_count"] == 1
+    assert actions[("共享物料", "剪刀")]["purchased_on"] == "2026-11-09"
+    assert actions[("餐厨区", "杯子")]["action"] == "error"  # needs a reason
+    r = client.post("/api/purchasing/workbook/import", files={"file": ("x.xlsx", data)}, data={"preview_hash": pv["preview_hash"]})
+    assert r.status_code == 422
+
+    cup.cell(2, 12).value = "需要换塑料杯"
+    shared._images = [XLImage(io.BytesIO(_png()))]  # openpyxl closes image streams after a save
+    shared._images[0].anchor = "I2"
+    out = io.BytesIO()
+    book.save(out)
+    data = out.getvalue()
+    pv = client.post("/api/purchasing/workbook/preview", files={"file": ("x.xlsx", data)}).json()
+    assert pv["counts"].get("error", 0) == 0, pv
+    r = client.post("/api/purchasing/workbook/import", files={"file": ("x.xlsx", data)}, data={"preview_hash": "wrong"})
+    assert r.status_code == 409
+    r = client.post("/api/purchasing/workbook/import", files={"file": ("x.xlsx", data)}, data={"preview_hash": pv["preview_hash"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["counts"]["purchase"] == 1 and r.json()["counts"]["unsuitable"] == 1
+
+    scissors = client.get(f"/api/materials/{m[0]}").json()
+    assert scissors["purchase"]["bought"] == 2 and scissors["purchase"]["status"] == "covered"
+    assert len(scissors["photos"]) == 1
+    assert client.get(scissors["photos"][0]["thumb"]).status_code == 200
+    assert client.get(f"/api/materials/{m[1]}").json()["unsuitable"] is True
+    rec = client.get("/api/purchasing/purchases", params={"material_id": m[0]}).json()[0]
+    assert rec["purchased_on"] == date(2026, 11, 9).isoformat() and len(rec["photos"]) == 1
+
+    again = client.post("/api/purchasing/workbook/preview", files={"file": ("x.xlsx", data)}).json()
+    states = {row["name"]: row["action"] for row in again["rows"]}
+    assert states["剪刀"] == "already" and states["杯子"] == "already"
+
+
+def test_workbook_rejects_foreign_file(client):
+    from openpyxl import Workbook
+    out = io.BytesIO()
+    Workbook().save(out)
+    r = client.post("/api/purchasing/workbook/preview", files={"file": ("x.xlsx", out.getvalue())})
+    assert r.status_code == 422
+    r = client.post("/api/purchasing/workbook/preview", files={"file": ("x.xlsx", b"not a zip")})
+    assert r.status_code == 422

@@ -1,12 +1,16 @@
 """Purchasing: derived needs, purchase records, extra requests, Excel workbook round-trip."""
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends
+from urllib.parse import quote
+
+from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from ..deps import get_actor, get_db
 from ..events import bus
 from ..services import purchasing as svc
+from ..services import workbook
 
 router = APIRouter(prefix="/api/purchasing", tags=["purchasing"])
 
@@ -63,3 +67,32 @@ def close_request(request_id: UUID, db: Session = Depends(get_db), actor: str = 
     svc.close_request(db, request_id, actor)
     _done(db)
     return {"ok": True}
+
+
+@router.post("/workbook/export")
+def workbook_export(payload: dict = Body(...), db: Session = Depends(get_db)):
+    area_ids = [UUID(str(a)) for a in payload.get("area_ids", [])]
+    data, filename = workbook.export(db, area_ids)
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename=purchase.xlsx; filename*=UTF-8''{quote(filename)}"})
+
+
+@router.post("/workbook/preview")
+async def workbook_preview(file: UploadFile = File(...), db: Session = Depends(get_db)):
+    data = await file.read(workbook.MAX_FILE + 1)
+    return workbook.preview(db, data)
+
+
+@router.post("/workbook/import")
+async def workbook_import(request: Request, file: UploadFile = File(...), preview_hash: str = Form(...),
+                          db: Session = Depends(get_db), actor: str = Depends(get_actor)):
+    data = await file.read(workbook.MAX_FILE + 1)
+    root = request.app.state.settings.files_dir
+    result = workbook.apply(db, data, preview_hash, root, actor)
+    try:
+        db.commit()
+    except Exception:
+        workbook.cleanup(root, result["_written"])
+        raise
+    bus.publish("purchasing", "materials", "tasks")
+    return {"counts": result["counts"]}
