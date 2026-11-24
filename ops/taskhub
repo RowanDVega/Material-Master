@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+# taskhub operations. Run on the service host (station0) as the service user.
+#
+#   ops/taskhub setup          one-time: runtime env (PostgreSQL 17, Node 22, Python 3.13), database, systemd units
+#   ops/taskhub deploy         build the web UI, migrate the database, restart the service
+#   ops/taskhub status         service status and health
+#   ops/taskhub logs           follow the service log
+#   ops/taskhub backup         dump the database to the NAS backup folder (also runs nightly)
+#   ops/taskhub import-legacy  rebuild the database from the legacy material-graph DB (wipes taskhub data!)
+#   ops/taskhub psql           open a SQL shell
+#
+# Layout:
+#   code   (git, NAS)      /mnt/nas/task_server/taskhub
+#   files  (NAS)           $TASKHUB_FILES_DIR          default /mnt/nas/task_server/taskhub-data/files
+#   backups (NAS)          $TASKHUB_BACKUP_DIR         default /mnt/nas/task_server/taskhub-data/backups
+#   runtime (local disk)   $TASKHUB_HOME               default ~/.local/share/taskhub
+#     sys/  conda env (postgres, node)   venv/  python   pg/  database   run/  socket   build/  UI build
+#     taskhub.env  private settings (0600, never on the NAS)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+HOME_DIR="${TASKHUB_HOME:-$HOME/.local/share/taskhub}"
+ENV_FILE="$HOME_DIR/taskhub.env"
+PG_PORT="${TASKHUB_PG_PORT:-55433}"
+SYS="$HOME_DIR/sys"
+export PATH="$SYS/bin:$HOME_DIR/venv/bin:$HOME/.local/bin:$PATH"
+
+say() { printf '\033[1;36m›\033[0m %s\n' "$*"; }
+die() { printf '\033[1;31m✗\033[0m %s\n' "$*" >&2; exit 1; }
+load_env() { [ -f "$ENV_FILE" ] || die "missing $ENV_FILE (run: ops/taskhub setup)"; set -a; . "$ENV_FILE"; set +a; }
+
+pg() { "$SYS/bin/pg_ctl" -D "$HOME_DIR/pg" "$@"; }
+
+setup() {
+  mkdir -p "$HOME_DIR"/{run,logs,build}
+  if [ ! -x "$SYS/bin/postgres" ]; then
+    say "installing PostgreSQL 17 and Node 22 into $SYS (conda-forge via micromamba)"
+    if [ ! -x "$HOME_DIR/micromamba" ]; then
+      curl -fsSL https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xj -C "$HOME_DIR" --strip-components=1 bin/micromamba
+    fi
+    MAMBA_ROOT_PREFIX="$HOME_DIR/mamba" "$HOME_DIR/micromamba" create -y -p "$SYS" -c conda-forge "postgresql=17" "nodejs=22"
+  fi
+  if [ ! -x "$HOME_DIR/venv/bin/python" ]; then
+    say "creating Python 3.13 environment"
+    uv venv --python 3.13 "$HOME_DIR/venv"
+  fi
+  say "installing backend dependencies"
+  uv pip install --python "$HOME_DIR/venv/bin/python" -e "$ROOT/backend"
+  if [ ! -f "$ENV_FILE" ]; then
+    say "writing $ENV_FILE (edit GLM settings there)"
+    umask 077
+    cat > "$ENV_FILE" <<EOF
+TASKHUB_DATABASE_URL=postgresql+psycopg://taskhub@/taskhub?host=$HOME_DIR/run&port=$PG_PORT
+TASKHUB_FILES_DIR=/mnt/nas/task_server/taskhub-data/files
+TASKHUB_BACKUP_DIR=/mnt/nas/task_server/taskhub-data/backups
+TASKHUB_FRONTEND_DIR=$ROOT/frontend/dist
+TASKHUB_HOST=0.0.0.0
+TASKHUB_PORT=8760
+TASKHUB_ALLOWED_ORIGINS=
+GLM_API_URL=https://open.bigmodel.cn/api/coding/paas/v4/chat/completions
+GLM_MODEL=
+GLM_API_KEY=
+EOF
+  fi
+  if [ ! -f "$HOME_DIR/pg/PG_VERSION" ]; then
+    say "initialising database cluster (unix socket only, port $PG_PORT)"
+    "$SYS/bin/initdb" -D "$HOME_DIR/pg" -U taskhub -A peer --auth-local=trust -E UTF8 --no-locale >/dev/null
+    cat >> "$HOME_DIR/pg/postgresql.conf" <<EOF
+listen_addresses = ''
+port = $PG_PORT
+unix_socket_directories = '$HOME_DIR/run'
+unix_socket_permissions = 0700
+shared_buffers = 256MB
+EOF
+    pg -l "$HOME_DIR/logs/postgres.log" start -w >/dev/null
+    "$SYS/bin/createdb" -h "$HOME_DIR/run" -p "$PG_PORT" -U taskhub taskhub
+    pg stop -w >/dev/null
+  fi
+  install_units
+  say "setup done. Next: edit $ENV_FILE, then run: ops/taskhub deploy"
+}
+
+install_units() {
+  local units="$HOME/.config/systemd/user"
+  mkdir -p "$units"
+  cat > "$units/taskhub-db.service" <<EOF
+[Unit]
+Description=taskhub PostgreSQL
+
+[Service]
+Type=forking
+PIDFile=$HOME_DIR/pg/postmaster.pid
+ExecStart=$SYS/bin/pg_ctl -D $HOME_DIR/pg -l $HOME_DIR/logs/postgres.log start -w
+ExecStop=$SYS/bin/pg_ctl -D $HOME_DIR/pg stop -m fast -w
+TimeoutSec=90
+
+[Install]
+WantedBy=default.target
+EOF
+  cat > "$units/taskhub.service" <<EOF
+[Unit]
+Description=taskhub web app (任务与物料工作台)
+Requires=taskhub-db.service
+After=taskhub-db.service
+
+[Service]
+WorkingDirectory=$ROOT/backend
+EnvironmentFile=$ENV_FILE
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/bin/sh -c 'exec $HOME_DIR/venv/bin/uvicorn taskhub.app:factory --factory --host \$TASKHUB_HOST --port \$TASKHUB_PORT --proxy-headers --timeout-keep-alive 30'
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+EOF
+  cat > "$units/taskhub-backup.service" <<EOF
+[Unit]
+Description=taskhub nightly database backup
+
+[Service]
+Type=oneshot
+ExecStart=$ROOT/ops/taskhub backup
+EOF
+  cat > "$units/taskhub-backup.timer" <<EOF
+[Unit]
+Description=taskhub nightly database backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl --user daemon-reload
+  systemctl --user enable taskhub-db.service taskhub.service taskhub-backup.timer >/dev/null 2>&1
+  systemctl --user start taskhub-backup.timer
+}
+
+build_ui() {
+  say "building web UI"
+  local build="$HOME_DIR/build/frontend"
+  mkdir -p "$build"
+  # node_modules needs symlinks, which the NAS (CIFS) does not support: build on local disk.
+  tar -C "$ROOT/frontend" --exclude=node_modules --exclude=dist -cf - . | tar -C "$build" -xf -
+  (cd "$build" && npm ci --no-audit --no-fund --loglevel=error && npx vite build --logLevel warn)
+  rm -rf "$ROOT/frontend/dist.new" && cp -r "$build/dist" "$ROOT/frontend/dist.new"
+  rm -rf "$ROOT/frontend/dist.old" && { [ -d "$ROOT/frontend/dist" ] && mv "$ROOT/frontend/dist" "$ROOT/frontend/dist.old" || true; }
+  mv "$ROOT/frontend/dist.new" "$ROOT/frontend/dist" && rm -rf "$ROOT/frontend/dist.old"
+}
+
+migrate() {
+  load_env
+  systemctl --user start taskhub-db.service
+  say "migrating database"
+  (cd "$ROOT/backend" && alembic upgrade head)
+}
+
+deploy() {
+  load_env
+  uv pip install --quiet --python "$HOME_DIR/venv/bin/python" -e "$ROOT/backend"
+  build_ui
+  migrate
+  mkdir -p "$TASKHUB_FILES_DIR" "$TASKHUB_BACKUP_DIR"
+  say "restarting service"
+  systemctl --user restart taskhub.service
+  sleep 2
+  health
+}
+
+health() {
+  load_env
+  if curl -fsS "http://127.0.0.1:$TASKHUB_PORT/healthz"; then echo; say "healthy on port $TASKHUB_PORT"; else die "health check failed (ops/taskhub logs)"; fi
+}
+
+backup() {
+  load_env
+  mkdir -p "$TASKHUB_BACKUP_DIR"
+  local file="$TASKHUB_BACKUP_DIR/taskhub-$(date +%Y%m%d-%H%M%S).dump"
+  "$SYS/bin/pg_dump" -h "$HOME_DIR/run" -p "$PG_PORT" -U taskhub -Fc taskhub -f "$file.part"
+  mv "$file.part" "$file"
+  "$SYS/bin/pg_restore" --list "$file" >/dev/null   # verify the archive is readable
+  find "$TASKHUB_BACKUP_DIR" -name 'taskhub-*.dump' -mtime +30 -delete
+  say "backup: $file ($(du -h "$file" | cut -f1))"
+}
+
+import_legacy() {
+  load_env
+  local legacy_url="${LEGACY_DATABASE_URL:-postgresql+psycopg://material_graph@/material_graph?host=$HOME/.local/share/material-graph/socket&port=55432}"
+  local uploads="${LEGACY_UPLOADS:-/mnt/nas/task_server/material-graph/.runtime/uploads.nosync}"
+  systemctl --user start taskhub-db.service
+  say "rebuilding taskhub database from legacy material-graph (read-only on legacy)"
+  (cd "$ROOT/backend" && python -m taskhub.legacy_import --legacy-url "$legacy_url" --target-url "$TASKHUB_DATABASE_URL" \
+     --uploads "$uploads" --files-dir "$TASKHUB_FILES_DIR" "$@")
+}
+
+case "${1:-status}" in
+  setup) setup ;;
+  deploy) deploy ;;
+  build) build_ui ;;
+  migrate) migrate ;;
+  backup) backup ;;
+  import-legacy) shift; import_legacy "$@" ;;
+  status) systemctl --user --no-pager status taskhub-db.service taskhub.service taskhub-backup.timer | head -40; health || true ;;
+  logs) journalctl --user -u taskhub -f ;;
+  psql) load_env; exec "$SYS/bin/psql" -h "$HOME_DIR/run" -p "$PG_PORT" -U taskhub taskhub ;;
+  *) sed -n '2,12p' "$0"; exit 2 ;;
+esac

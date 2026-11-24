@@ -181,7 +181,8 @@ def history(db: Session, task_id) -> list[dict]:
         items.append({"type": "review", "id": str(r.id), "at": r.decided_at or r.submitted_at, "status": r.status,
                       "reviewer": r.decided_by_name, "score": r.score, "comment": r.comment,
                       "submitted_at": r.submitted_at, "content_version": r.content_version})
-    for e in db.scalars(select(TaskEvent).where(TaskEvent.task_id == task.id)):
+    for e in db.scalars(select(TaskEvent).where(TaskEvent.task_id == task.id,
+                                                TaskEvent.kind.not_in(("approved", "rejected", "on_hold")))):
         items.append({"type": "event", "kind": e.kind, "at": e.created_at, "actor": e.actor, "data": e.data})
     items.sort(key=lambda x: x["at"], reverse=True)
     return items

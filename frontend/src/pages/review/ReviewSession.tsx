@@ -54,7 +54,10 @@ export function ReviewSessionPage() {
         : await api.post<{ review: ReviewFull | null }>("/api/reviews/next", { submitter, skip: skip.current });
       if (!r.review) { setReview(null); setState("empty"); return; }
       setReview(r.review);
-      setPoses(Object.fromEntries(r.review.snapshot.materials.map((m) => [m.material_id, r.review!.pose_current[m.material_id] ?? m.requires_pose ?? false])));
+      // Prefill only what the catalogue already knows; unknown materials need an explicit choice.
+      setPoses(Object.fromEntries(r.review.snapshot.materials
+        .map((m) => [m.material_id, r.review!.pose_current[m.material_id] ?? m.requires_pose] as const)
+        .filter(([, v]) => v !== null && v !== undefined)) as Record<string, boolean>);
       setScore(null);
       setComment("");
       setState("ready");
@@ -94,8 +97,10 @@ export function ReviewSessionPage() {
 
   const submit = useCallback((decision: "approve" | "reject" | "hold") => {
     if (decision === "reject" && !comment.trim()) { toast.error("退回时请填写原因"); commentRef.current?.focus(); return; }
+    const unset = (review?.snapshot.materials ?? []).filter((m) => poses[m.material_id] === undefined).length;
+    if (decision === "approve" && unset) { toast.error(`还有 ${unset} 个物料没有选择是否需要 pose`); return; }
     decide.mutate({ decision });
-  }, [comment, decide]);
+  }, [comment, decide, poses, review]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -187,14 +192,16 @@ export function ReviewSessionPage() {
           <aside className="scroll-thin min-h-0 overflow-y-auto border-l border-line bg-[#fbfaf8] px-5 py-6">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-[13px] font-semibold text-ink-2">物料 · 是否需要估计 pose</h2>
-              <span className="text-[12px] text-ink-3">{snap.materials.length} 种</span>
+              <span className="text-[12px] text-ink-3">{snap.materials.filter((m) => poses[m.material_id] === undefined).length
+                ? <span className="text-amber-700">{snap.materials.filter((m) => poses[m.material_id] === undefined).length} 个待选择</span>
+                : `${snap.materials.length} 种`}</span>
             </div>
             <div className="space-y-2">
               {snap.materials.map((m) => {
                 const current = review.pose_current[m.material_id];
                 const chosen = poses[m.material_id];
                 return (
-                  <div key={m.material_id} className="rounded-xl border border-line bg-surface p-3">
+                  <div key={m.material_id} className={cx("rounded-xl border bg-surface p-3", chosen === undefined ? "border-amber-300" : "border-line")}>
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <Link to={`/materials/${m.material_id}`} target="_blank" className="block truncate text-[13.5px] font-medium hover:text-accent">{m.name}</Link>

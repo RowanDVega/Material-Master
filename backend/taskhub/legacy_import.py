@@ -24,7 +24,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from sqlalchemy import create_engine, insert, text
 
 from . import models as m
-from .db import Base
+
 from .enums import CATEGORIES, FOOD_NOTICE
 
 EXPECTED_LEGACY_REVISION = "material_manager_v1"
@@ -77,8 +77,7 @@ class Importer:
                 sys.exit(f"Legacy schema revision is {revision!r}, expected {EXPECTED_LEGACY_REVISION!r}. "
                          "Review the importer before running it against a changed schema.")
             src.execute(text("set transaction read only"))
-            Base.metadata.drop_all(self.target)
-            Base.metadata.create_all(self.target)
+            self.reset_schema()
             with self.target.begin() as dst:
                 self.accounts(src, dst)
                 self.places(src, dst)
@@ -91,6 +90,18 @@ class Importer:
                 self.audit(src, dst)
                 self.sequences(dst)
         return self.print_report()
+
+    def reset_schema(self):
+        """Empty the target database and build the schema through Alembic (so upgrades keep working)."""
+        from alembic import command
+        from alembic.config import Config
+        with self.target.begin() as conn:
+            conn.execute(text("DROP SCHEMA public CASCADE"))
+            conn.execute(text("CREATE SCHEMA public"))
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "migrations"))
+        config.attributes["url"] = self.target.url.render_as_string(hide_password=False)
+        command.upgrade(config, "head")
 
     # ── sections ──
     def accounts(self, src, dst):

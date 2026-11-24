@@ -1,1 +1,76 @@
-# taskhub
+# taskhub · 任务与物料工作台
+
+这是对 `/mnt/nas/task_server` 下旧系统的重写，替代旧版 Flask 上传审核服务（`app.py`）和 `material-graph`（8750 端口）。日常工作覆盖场景设计、任务、审核、发布、物料、采购和采集领取。
+
+- **前端**：React 19、TypeScript、Tailwind CSS 4、Radix UI。没有使用现成的组件库主题，设计规范统一写在 `frontend/src/index.css` 和 `frontend/src/ui/`。
+- **后端**：FastAPI、SQLAlchemy 2、PostgreSQL 17、Alembic。只有一个进程，不需要 worker。
+- **实时同步**：浏览器和服务端之间保持一条 SSE 连接（`/api/events`），数据有改动时服务端推送通知。旧系统每个页面每 2 秒轮询一次，这里不再这样做。
+
+## 目录
+
+```
+backend/taskhub/
+  models.py            数据表（全部集中在这里）
+  enums.py             12 个固定物料类别、结构类型、任务状态
+  services/            业务逻辑：tasks / task_writes / reviews / materials / coverage / purchasing / workbook / files / ai
+  api/                 HTTP 接口；compat_v1.py 是给 8765 采集后端用的旧接口
+  legacy_import.py     从旧 material-graph 数据库整体迁移，附带对账报告
+backend/migrations/    Alembic 数据库迁移
+backend/tests/         pytest（连 PostgreSQL 实测）
+frontend/src/          页面在 pages/，公共组件在 ui/，外框在 shell/
+ops/taskhub            运维脚本：安装、部署、备份、迁移
+```
+
+## 运行与运维（station0）
+
+| 内容 | 位置 |
+|---|---|
+| 代码（git） | `/mnt/nas/task_server/taskhub` |
+| 照片和视频 | `/mnt/nas/task_server/taskhub-data/files` |
+| 每日备份 | `/mnt/nas/task_server/taskhub-data/backups`（每天 03:30 自动执行，保留 30 天） |
+| 运行环境 | `~/.local/share/taskhub`，放在本地盘：PostgreSQL 17 和 Node 22（conda-forge）、Python 3.13 venv、数据库 |
+| 私有配置 | `~/.local/share/taskhub/taskhub.env`，权限 0600，不放在 NAS 上，GLM 密钥写在这里 |
+| 服务 | systemd 用户服务：`taskhub-db`、`taskhub`、`taskhub-backup.timer` |
+
+```bash
+cd /mnt/nas/task_server/taskhub
+ops/taskhub setup     # 首次安装运行环境和数据库
+ops/taskhub deploy    # 构建前端、升级数据库、重启服务，最后做健康检查
+ops/taskhub status
+ops/taskhub logs
+ops/taskhub backup
+```
+
+**发布新版本**：开发机 `git push` 到 `station0_vpn:/mnt/nas/task_server/taskhub`（远端设置了 `receive.denyCurrentBranch=updateInstead`，推送后工作区会自动更新），然后在 station0 上执行 `ops/taskhub deploy`。
+
+## 和旧系统相比改了什么
+
+**数据模型**
+- 任务只用一个状态：草稿 → 待审核（可转待定）→ 待发布 → 已发布，或已退回。旧系统把 state、review_state、publication_state、collection_status 四个字段叠在一起，现在合并成这一个。
+- **采购需求改为实时计算。** 由已发布的任务推出需要多少，只记录真实发生的事实（采购记录、手工补购）。发布、撤回、编辑任务时，不会再留下作废的需求记录。
+  - 计算规则（用户已确认）：同一场景区内各任务的用量相加；多个区共用同一物料时，按用量最大的区计算；再减去已经买到的数量。
+- 每个任务和物料除了 UUID，还有一个短编号（T0123、M0456），方便口头沟通。旧的 UUID 全部保留，旧链接、已导出的表格、8765 采集后端都能继续用。
+- 物料备注里的导入说明单独存放在「导入来源记录」，不再和人写的备注混在一起。
+- 审计、幂等键、任务历史分别用专门的表存储。旧系统把这些都塞在 `audit_events` 一张表里。
+
+**流程和界面**
+- 首页是概览页：显示任务流转、各场景区进度，以及待处理的事项。
+- 任务列表只有一个，所有状态都在这里看和筛选。可以批量发布、撤回或领取。
+- 任务编辑改成整页，不再是弹窗。物料可以边输入边搜索，找不到时直接新建；新建物料时会实时列出相似的已有物料。
+- 连续审核改成全屏工作区：左边看步骤，右边逐个物料选 pose，底部做决定，支持键盘快捷键（A 通过、R 退回、H 待定、1-5 评分）。pose 尚未设置的物料必须明确选择，系统不会替审核员默认填写。
+- 「物料待处理」页面集中处理两类事：待确认的新物料，以及疑似重复的物料（可合并，或标记「不是同一款」）。
+- Excel 采购表的状态列改成下拉选择（已采购 / 不适用 / 复用已有），不再用含义不直观的 0/1/空白。
+- ⌘K 可以全局搜索任务、物料和场景。
+
+**保留的已确认规则**
+- 物料类别固定 12 类；审核员必须登录，领取后独占 1 小时；只有通过时才能评分；退回必须填写原因。
+- 已通过的任务修改后仍保持通过，但已发布的会退回到待发布。
+- 组合任务：成员直接归入组合，不复制；组合作为一个整体发布和领取。
+- 英文可以留空，提交时由 GLM 自动补译。
+
+## 开发
+
+```bash
+cd backend && uv pip install -e '.[dev]' && pytest          # 需要一个可写的 PostgreSQL（见 tests/conftest.py）
+cd frontend && npm install && npm run dev                    # 把 /api 代理到 TASKHUB_API（默认 127.0.0.1:8761）
+```
