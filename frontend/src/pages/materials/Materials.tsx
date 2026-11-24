@@ -8,6 +8,7 @@ import type { MaterialFacets, MaterialSummary, Page as PageData } from "@/lib/ty
 import { Page, PageHeader } from "@/shell/Shell";
 import { Badge, Button, Empty, Input, Pagination, Segmented, Skeleton, Tip } from "@/ui/core";
 import { ChipGroup, FacetList, FilterTag } from "@/ui/facets";
+import { CategoryGlyph } from "@/ui/glyphs";
 import { Popover } from "@/ui/overlay";
 import { PoseBadge, PurchaseBadge } from "@/ui/status";
 import { NewMaterialDialog } from "./NewMaterialDialog";
@@ -70,7 +71,8 @@ export function MaterialsPage() {
         <aside className="sticky top-4 hidden max-h-[calc(100vh-2rem)] overflow-y-auto pb-2 lg:block">
           <FacetList title="分类" value={active.category} onChange={(v) => set({ category: v || null, review: null })}
             allCount={facets ? sum("category") : undefined}
-            options={(meta?.categories ?? []).map((c) => ({ value: c.code, label: c.name, hint: c.definition, count: facets ? count("category", c.code) : undefined }))} />
+            options={(meta?.categories ?? []).map((c) => ({ value: c.code, label: c.name, hint: c.definition, icon: <CategoryGlyph code={c.code} size="xs" />,
+              count: facets ? count("category", c.code) : undefined }))} />
           {!!facets?.review && (
             <button type="button" onClick={() => set({ review: active.review ? null : "1" })}
               className={`mt-3 flex w-full items-center justify-between rounded-lg border border-dashed px-2.5 py-1.5 text-[12.5px] ${active.review ? "border-amber-400 bg-amber-50 text-amber-800" : "border-line text-ink-2 hover:bg-sunken"}`}>
@@ -97,7 +99,7 @@ export function MaterialsPage() {
               <ChipGroup title="范围" value={archived ? "1" : ""} onChange={(v) => set({ archived: v || null })}
                 options={[{ value: "1", label: "只看已归档" }]} />
             </Popover>
-            {active.category && meta && <FilterTag onRemove={() => set({ category: null })}>{meta.categories.find((c) => c.code === active.category)?.name}</FilterTag>}
+            {active.category && meta && <FilterTag onRemove={() => set({ category: null })}><CategoryGlyph code={active.category} size="xs" className="-ml-1.5 mr-0.5" />{meta.categories.find((c) => c.code === active.category)?.name}</FilterTag>}
             {active.review && <FilterTag onRemove={() => set({ review: null })}>分类待确认</FilterTag>}
             {active.structure && <FilterTag onRemove={() => set({ structure: null })}>{structureName(active.structure)}</FilterTag>}
             {active.pose && <FilterTag onRemove={() => set({ pose: null })}>pose {POSE.find((p) => p.value === active.pose)?.label}</FilterTag>}
@@ -113,7 +115,7 @@ export function MaterialsPage() {
             <table className="w-full table-fixed text-left">
               <thead><tr className="border-b border-line bg-[#f8f6ef] text-[12px] text-ink-3">
                 <th className="py-2.5 pl-4 font-medium">物料<span className="num ml-2 font-normal">{data ? `${data.total} 条` : ""}</span></th>
-                <th className="w-28 font-medium">分类 / 结构</th>
+                <th className="w-32 font-medium">分类 / 结构</th>
                 <th className="w-28 font-medium">pose</th><th className="w-28 font-medium">采购</th>
                 <th className="w-14 text-right font-medium">任务</th><th className="w-24 pl-6 font-medium">管理人</th><th className="w-10" />
               </tr></thead>
@@ -132,7 +134,8 @@ export function MaterialsPage() {
                         </div>
                       </div>
                     </td>
-                    <td className="text-[12.5px]"><div className="truncate text-ink-2">{m.category_label}</div><div className="truncate text-ink-3">{m.structure_label}</div></td>
+                    <td className="text-[12.5px]"><div className="flex items-center gap-1.5 text-ink-2"><CategoryGlyph code={m.category} size="xs" /><span className="truncate">{m.category_label}</span></div>
+                      <div className="truncate pl-[24px] text-ink-3">{m.structure_label}</div></td>
                     <td><PoseBadge value={m.requires_pose} /></td>
                     <td><PurchaseBadge status={m.purchase.status} /></td>
                     <td className="num text-right text-[13px] text-ink-2">{m.task_count}</td>

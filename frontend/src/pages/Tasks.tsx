@@ -1,15 +1,16 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AlertTriangle, Archive, Boxes, Layers, ListChecks, Plus, Search, Send, Undo2, UserCheck, X } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { relativeTime } from "@/lib/format";
-import { useAreas, useDebounced } from "@/lib/hooks";
+import { useAreas, useDebounced, usePlaceIcons } from "@/lib/hooks";
 import type { Page as PageData, TaskStatus, TaskSummary } from "@/lib/types";
 import { Page, PageHeader } from "@/shell/Shell";
 import { Badge, Button, Checkbox, cx, Empty, Input, Pagination, Segmented, Skeleton, Stars, Tip } from "@/ui/core";
 import { Dialog } from "@/ui/overlay";
+import { PlaceGlyph } from "@/ui/glyphs";
 import { CollectionBadge, TaskStatusBadge } from "@/ui/status";
 
 const STATUS_TABS: { value: string; label: string; statuses: TaskStatus[] }[] = [
@@ -42,6 +43,7 @@ export function TasksPage() {
   useEffect(() => { if ((params.get("q") ?? "") !== query) set({ q: query || null }); }, [query]); // eslint-disable-line
 
   const { data: areas } = useAreas();
+  const placeIcon = usePlaceIcons();
   const statuses = STATUS_TABS.find((t) => t.value === tab)?.statuses ?? [];
   const filters = { q: query, status: statuses, area_id: area, scene_id: scene, kind, collection, sort, archived, page, page_size: 50 };
   const { data, isLoading } = useQuery({
@@ -86,12 +88,12 @@ export function TasksPage() {
             {areas?.filter((a) => !a.archived).map((a) => (
               <div key={a.id}>
                 <RailItem active={area === a.id && !scene} onClick={() => set({ area: area === a.id && !scene ? null : a.id, scene: null })}
-                  label={a.name} count={a.stats.total} />
+                  label={a.name} count={a.stats.total} icon={<PlaceGlyph icon={a.icon} size="xs" />} />
                 {area === a.id && a.scenes.length > 0 && (
                   <div className="my-0.5 ml-3 border-l border-line pl-1.5">
                     {a.scenes.map((s) => (
                       <RailItem key={s.id} small active={scene === s.id} onClick={() => set({ scene: scene === s.id ? null : s.id })}
-                        label={s.name} count={s.task_count} />
+                        label={s.name} count={s.task_count} icon={<PlaceGlyph icon={s.icon || a.icon} size="xs" />} />
                     ))}
                   </div>
                 )}
@@ -158,8 +160,13 @@ export function TasksPage() {
                     )}
                   </td>
                   <td className="py-3 pr-4 align-top text-[13px]">
-                    <div className="truncate text-ink-2">{task.area?.name}</div>
-                    {task.scene && <div className="truncate text-[12px] text-ink-3">{task.scene.name}</div>}
+                    <div className="flex items-start gap-2">
+                      <PlaceGlyph icon={placeIcon(task.scene?.id ?? task.area?.id)} size="sm" className="mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="truncate text-ink-2">{task.area?.name}</div>
+                        {task.scene && <div className="truncate text-[12px] text-ink-3">{task.scene.name}</div>}
+                      </div>
+                    </div>
                   </td>
                   <td className="py-3 pr-4 align-top">
                     <TaskStatusBadge status={task.status} />
@@ -198,13 +205,13 @@ export function TasksPage() {
   );
 }
 
-function RailItem({ label, count, active, onClick, small }: { label: string; count?: number; active: boolean; onClick: () => void; small?: boolean }) {
+function RailItem({ label, count, active, onClick, small, icon }: { label: string; count?: number; active: boolean; onClick: () => void; small?: boolean; icon?: ReactNode }) {
   return (
     <button type="button" onClick={onClick}
       className={cx("flex w-full items-center justify-between gap-2 rounded-lg px-2.5 text-left transition-colors",
         small ? "py-1 text-[12.5px]" : "py-1.5 text-[13px]",
         active ? "bg-accent-soft font-medium text-accent-ink" : "text-ink-2 hover:bg-sunken hover:text-ink")}>
-      <span className="truncate">{label}</span>
+      <span className="flex min-w-0 items-center gap-2">{icon}<span className="truncate">{label}</span></span>
       {count !== undefined && <span className={cx("num text-[12px]", active ? "text-accent-ink/70" : "text-ink-3")}>{count}</span>}
     </button>
   );

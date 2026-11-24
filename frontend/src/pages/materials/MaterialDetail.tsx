@@ -8,6 +8,7 @@ import { api, errorMessage } from "@/lib/api";
 import { dateText, qty } from "@/lib/format";
 import { useMeta } from "@/lib/hooks";
 import { ChipGroup } from "@/ui/facets";
+import { CategoryGlyph } from "@/ui/glyphs";
 import type { MaterialSummary, Page, TaskSummary } from "@/lib/types";
 import { Badge, Button, Card, cx, Empty, Field, Input, Segmented, SectionTitle, Select, Skeleton, Textarea } from "@/ui/core";
 import { Dialog, Drawer, Menu, useConfirm } from "@/ui/overlay";
@@ -71,7 +72,8 @@ export function MaterialDetailPage() {
             <div className="min-w-0 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-mono text-[12px] text-ink-3">{m.code}</span>
-                <Badge>{m.category_label}</Badge><Badge>{m.structure_label}</Badge>
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-ink-2"><CategoryGlyph code={m.category} size="sm" />{m.category_label}</span>
+                <Badge>{m.structure_label}</Badge>
                 <PoseBadge value={m.requires_pose} />
                 {m.archived && <Badge><Archive className="size-3" />已归档</Badge>}
               </div>
@@ -277,7 +279,7 @@ function EditMaterialDrawer({ material, onClose }: { material: MaterialFull | nu
       <div className="space-y-4 p-5">
         <Field label="名称" required><Input {...text("name")} /></Field>
         <Field label="分类"><ChipGroup required value={String(form.category ?? "")} onChange={(v) => setForm({ ...form, category: v })}
-          options={(meta?.categories ?? []).map((c) => ({ value: c.code, label: c.name, hint: c.definition }))} /></Field>
+          options={(meta?.categories ?? []).map((c) => ({ value: c.code, label: c.name, hint: c.definition, icon: <CategoryGlyph code={c.code} size="xs" /> }))} /></Field>
         <Field label="结构"><ChipGroup required value={String(form.structure ?? "")} onChange={(v) => setForm({ ...form, structure: v })}
           options={(meta?.structures ?? []).map((st) => ({ value: st.code, label: st.name }))} /></Field>
         <div className="grid grid-cols-2 gap-3">

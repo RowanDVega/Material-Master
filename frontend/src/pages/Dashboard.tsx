@@ -6,6 +6,7 @@ import { useIdentity } from "@/lib/hooks";
 import type { Area, TaskStatus } from "@/lib/types";
 import { Page, PageHeader } from "@/shell/Shell";
 import { Card, cx, Meter, SectionTitle, Skeleton, Stat } from "@/ui/core";
+import { PlaceGlyph } from "@/ui/glyphs";
 
 interface Dashboard {
   tasks: Record<TaskStatus, number>;
@@ -115,9 +116,12 @@ function AreaCard({ area, onClick }: { area: Area; onClick: () => void }) {
   return (
     <button onClick={onClick} className="card group flex flex-col gap-3 p-4 text-left transition-all hover:-translate-y-px hover:border-line-strong hover:shadow-[var(--shadow-pop)]">
       <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="truncate text-[14.5px] font-semibold">{area.name}</div>
-          <div className="mt-0.5 text-[12px] text-ink-3">{area.scenes.length} 个场景 · <span className="num">{total}</span> 个任务</div>
+        <div className="flex min-w-0 items-center gap-2.5">
+          <PlaceGlyph icon={area.icon} size="md" />
+          <div className="min-w-0">
+            <div className="truncate text-[14.5px] font-semibold">{area.name}</div>
+            <div className="mt-0.5 text-[12px] text-ink-3">{area.scenes.length} 个场景 · <span className="num">{total}</span> 个任务</div>
+          </div>
         </div>
         <ArrowRight className="size-4 text-line-strong transition-transform group-hover:translate-x-0.5 group-hover:text-ink-3" />
       </div>

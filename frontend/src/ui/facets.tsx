@@ -2,18 +2,18 @@ import type { ReactNode } from "react";
 import { X } from "lucide-react";
 import { cx } from "./core";
 
-export interface FacetOption { value: string; label: ReactNode; count?: number; hint?: string }
+export interface FacetOption { value: string; label: ReactNode; count?: number; hint?: string; icon?: ReactNode }
 
 /** Vertical one-click list (left rail). Options with 0 hits stay visible but dimmed. */
 export function FacetList({ title, value, onChange, options, allLabel = "全部", allCount }: {
   title: string; value: string; onChange: (v: string) => void; options: FacetOption[]; allLabel?: string; allCount?: number;
 }) {
-  const item = (v: string, label: ReactNode, count: number | undefined, hint?: string) => (
+  const item = (v: string, label: ReactNode, count: number | undefined, hint?: string, icon?: ReactNode) => (
     <button key={v || "__all"} type="button" title={hint} onClick={() => onChange(v === value ? "" : v)}
       className={cx("flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors",
         v === value ? "bg-accent-soft font-medium text-accent-ink" : "text-ink-2 hover:bg-sunken hover:text-ink",
         count === 0 && v !== value && "opacity-45")}>
-      <span className="truncate">{label}</span>
+      <span className="flex min-w-0 items-center gap-2">{icon}<span className="truncate">{label}</span></span>
       {count !== undefined && <span className={cx("num text-[12px]", v === value ? "text-accent-ink/70" : "text-ink-3")}>{count}</span>}
     </button>
   );
@@ -21,7 +21,7 @@ export function FacetList({ title, value, onChange, options, allLabel = "全部"
     <nav className="space-y-0.5">
       <div className="label mb-1.5 px-2.5">{title}</div>
       {item("", allLabel, allCount)}
-      {options.map((o) => item(o.value, o.label, o.count, o.hint))}
+      {options.map((o) => item(o.value, o.label, o.count, o.hint, o.icon))}
     </nav>
   );
 }
@@ -36,11 +36,11 @@ export function ChipGroup({ title, value, onChange, options, required }: {
       <div className="flex flex-wrap gap-1.5">
         {options.map((o) => (
           <button key={o.value} type="button" title={o.hint} onClick={() => onChange(o.value === value && !required ? "" : o.value)}
-            className={cx("inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-[12.5px] transition-colors",
+            className={cx("inline-flex h-7 items-center gap-1.5 rounded-full border text-[12.5px] transition-colors", o.icon ? "pr-3 pl-1" : "px-3",
               o.value === value ? "border-accent bg-accent-soft font-medium text-accent-ink"
                 : "border-line text-ink-2 hover:border-line-strong hover:text-ink",
               o.count === 0 && o.value !== value && "opacity-45")}>
-            {o.label}
+            {o.icon}{o.label}
             {o.count !== undefined && <span className="num text-[11.5px] text-ink-3">{o.count}</span>}
           </button>
         ))}

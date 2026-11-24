@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, getIdentity } from "./api";
 import type { Account, Area, Meta } from "./types";
@@ -9,6 +9,19 @@ export function useMeta() {
 
 export function useAreas() {
   return useQuery({ queryKey: ["areas"], queryFn: () => api.get<Area[]>("/api/areas"), staleTime: 30_000 });
+}
+
+/** id → icon key for every area and scene (scenes without their own icon use their area's). */
+export function usePlaceIcons() {
+  const { data: areas } = useAreas();
+  return useMemo(() => {
+    const map = new Map<string, string>();
+    for (const a of areas ?? []) {
+      map.set(a.id, a.icon);
+      for (const s of a.scenes) map.set(s.id, s.icon || a.icon);
+    }
+    return (id?: string | null) => (id ? map.get(id) : undefined);
+  }, [areas]);
 }
 
 export function useAccount() {

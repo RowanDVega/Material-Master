@@ -8,6 +8,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..deps import get_actor, get_db
+from .. import icons
 from ..enums import CATEGORIES, REVIEW_STATUSES, STRUCTURES, TASK_STATUSES
 from ..errors import AppError, invalid
 from ..events import bus
@@ -25,6 +26,7 @@ def meta(request: Request):
     return {
         "categories": [{"code": c.code, "name": c.name, "definition": c.definition} for c in CATEGORIES],
         "structures": [{"code": k, "name": v} for k, v in STRUCTURES.items()],
+        "place_icons": list(icons.PLACE_ICONS),
         "task_statuses": TASK_STATUSES,
         "review_statuses": REVIEW_STATUSES,
         "purchase_statuses": coverage.STATUS_LABELS,
@@ -65,11 +67,12 @@ def areas(db: Session = Depends(get_db), archived: bool = False):
     scene_counts = dict(db.execute(select(Task.scene_id, func.count()).where(
         Task.combo_id.is_(None), Task.archived_at.is_(None)).group_by(Task.scene_id)).all())
     for s in db.scalars(select(Scene).where(Scene.archived_at.is_(None)).order_by(Scene.name)):
-        scenes[s.area_id].append({"id": str(s.id), "name": s.name, "description": s.description,
+        scenes[s.area_id].append({"id": str(s.id), "name": s.name, "description": s.description, "icon": s.icon,
                                   "task_count": scene_counts.get(s.id, 0)})
     stmt = select(Area).order_by(Area.position, Area.name)
     stmt = stmt.where(Area.archived_at.is_not(None) if archived else Area.archived_at.is_(None))
-    return [{"id": str(a.id), "name": a.name, "description": a.description, "archived": a.archived_at is not None,
+    return [{"id": str(a.id), "name": a.name, "description": a.description, "icon": a.icon,
+             "archived": a.archived_at is not None,
              "scenes": scenes.get(a.id, []), "stats": {k: v for k, v in stats.get(a.id, {}).items()}}
             for a in db.scalars(stmt)]
 
@@ -82,6 +85,7 @@ def create_area(payload: dict = Body(...), db: Session = Depends(get_db), actor:
     if db.scalar(select(Area).where(Area.name == name)):
         raise AppError("duplicate", "已有同名场景区。", 409)
     area = Area(name=name, description=clean(payload.get("description")),
+                icon=icons.valid(payload.get("icon")) or icons.guess(name, area=True),
                 position=(db.scalar(select(func.max(Area.position))) or 0) + 1)
     db.add(area)
     db.flush()
@@ -99,6 +103,8 @@ def update_area(area_id: UUID, payload: dict = Body(...), db: Session = Depends(
         area.name = clean(payload["name"])[:100]
     if "description" in payload:
         area.description = clean(payload["description"])
+    if icons.valid(payload.get("icon")):
+        area.icon = payload["icon"]
     if "archived" in payload:
         if payload["archived"] and db.scalar(select(func.count()).where(Task.area_id == area.id,
                                                                           Task.status == "published",
@@ -120,7 +126,8 @@ def create_scene(payload: dict = Body(...), db: Session = Depends(get_db), actor
     existing = db.scalar(select(Scene).where(Scene.area_id == area.id, Scene.name == name))
     if existing:
         raise AppError("duplicate", "该场景区已有同名场景。", 409, {"scene_id": str(existing.id)})
-    scene = Scene(area_id=area.id, name=name, description=clean(payload.get("description")))
+    scene = Scene(area_id=area.id, name=name, description=clean(payload.get("description")),
+                  icon=icons.valid(payload.get("icon")) or icons.guess(name))
     db.add(scene)
     db.flush()
     audit(db, "scene", scene.id, "created", actor, name=name, area=area.name)
@@ -137,6 +144,8 @@ def update_scene(scene_id: UUID, payload: dict = Body(...), db: Session = Depend
         scene.name = clean(payload["name"])[:100]
     if "description" in payload:
         scene.description = clean(payload["description"])
+    if icons.valid(payload.get("icon")):
+        scene.icon = payload["icon"]
     if "area_id" in payload:
         scene.area_id = get(db, Area, payload["area_id"], "场景区").id
     if "archived" in payload:

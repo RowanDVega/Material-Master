@@ -4,7 +4,8 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ClipboardCheck, Lock, Play, Search } from "lucide-react";
 import { api } from "@/lib/api";
 import { relativeTime } from "@/lib/format";
-import { useAccount, useDebounced, useStoredState } from "@/lib/hooks";
+import { useAccount, useDebounced, usePlaceIcons, useStoredState } from "@/lib/hooks";
+import { PlaceGlyph } from "@/ui/glyphs";
 import type { Page as PageData } from "@/lib/types";
 import { Page, PageHeader } from "@/shell/Shell";
 import { ReviewerDialog } from "@/shell/Identity";
@@ -19,6 +20,7 @@ export interface ReviewItem {
 }
 
 export function ReviewQueuePage() {
+  const placeIcon = usePlaceIcons();
   const navigate = useNavigate();
   const { data: account } = useAccount();
   const [login, setLogin] = useState(false);
@@ -78,7 +80,7 @@ export function ReviewQueuePage() {
                 </div>
                 <div className="truncate font-medium hover:text-accent">{r.name_zh}</div>
                 <div className="text-[12px] text-ink-3">
-                  {r.area?.name}{r.scene ? ` / ${r.scene.name}` : ""} · {r.submitter || "未知提交者"} · {r.step_count} 步 · {r.material_count} 种物料
+                  <PlaceGlyph icon={placeIcon(r.scene?.id ?? r.area?.id)} size="xs" className="mr-1.5 align-[-4px]" />{r.area?.name}{r.scene ? ` / ${r.scene.name}` : ""} · {r.submitter || "未知提交者"} · {r.step_count} 步 · {r.material_count} 种物料
                 </div>
                 {r.comment && <div className={cx("mt-1 text-[12.5px]", r.status === "rejected" ? "text-rose-700" : "text-ink-2")}>{r.comment}</div>}
               </div>

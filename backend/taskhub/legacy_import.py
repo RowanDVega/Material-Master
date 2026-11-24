@@ -26,6 +26,7 @@ from sqlalchemy import create_engine, insert, text
 from . import models as m
 
 from .category_map import LEGACY_CODES, new_category
+from .icons import guess as guess_icon
 
 EXPECTED_LEGACY_REVISION = "material_manager_v1"
 LEGACY_CATEGORY = {uuid5(NAMESPACE_URL, "material-graph:fixed-category:v1:" + c): c for c in LEGACY_CODES}
@@ -118,7 +119,8 @@ class Importer:
         areas = rows(src, "select * from scenes where not archived order by name")
         for i, r in enumerate(areas):
             dst.execute(insert(m.Area), dict(id=r["id"], name=r["name"], description=r["description"] or "",
-                                             position=i, created_at=r["created_at"]))
+                                             position=i, created_at=r["created_at"],
+                                             icon=guess_icon(r["name"], area=True)))
         self.area_ids = {r["id"] for r in areas}
         scenes = rows(src, "select * from subscenes order by created_at")
         for r in scenes:
@@ -127,7 +129,7 @@ class Importer:
                 continue
             dst.execute(insert(m.Scene), dict(
                 id=r["id"], area_id=r["scene_id"], name=r["name"], description=r["description"] or "",
-                created_at=r["created_at"], archived_at=NOW if r["archived"] else None))
+                icon=guess_icon(r["name"]), created_at=r["created_at"], archived_at=NOW if r["archived"] else None))
         self.check("场景区（主场景）", len(areas), count(dst, "areas"))
         self.check("场景（子场景）", len(scenes), count(dst, "scenes"))
 

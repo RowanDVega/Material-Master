@@ -8,6 +8,7 @@ import type { MaterialSummary } from "@/lib/types";
 import { Badge, Button, Field, Input, Segmented, Spinner, Textarea } from "@/ui/core";
 import { Dialog } from "@/ui/overlay";
 import { ChipGroup } from "@/ui/facets";
+import { CategoryGlyph } from "@/ui/glyphs";
 import { PurchaseBadge } from "@/ui/status";
 
 const EMPTY = { name: "", category: "", structure: "rigid", brand: "", spec: "", manager: "", notes: "",
@@ -76,7 +77,7 @@ export function NewMaterialDialog({ open, onOpenChange, initialName = "", onPick
               {suggest.isPending ? <Spinner className="size-3" /> : <Sparkles className="size-3" />}AI 建议</button>}</span>}
             hint={aiReason || undefined}>
             <ChipGroup required value={form.category} onChange={(v) => set({ category: v })}
-              options={(meta?.categories ?? []).map((c) => ({ value: c.code, label: c.name, hint: c.definition }))} />
+              options={(meta?.categories ?? []).map((c) => ({ value: c.code, label: c.name, hint: c.definition, icon: <CategoryGlyph code={c.code} size="xs" /> }))} />
           </Field>
           <Field label="结构" required>
             <ChipGroup required value={form.structure} onChange={(v) => set({ structure: v })}

@@ -5,12 +5,13 @@ import { toast } from "sonner";
 import { Download, ExternalLink, FileSpreadsheet, Package, Search, ShoppingCart, Upload } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { dateText, qty } from "@/lib/format";
-import { useDebounced } from "@/lib/hooks";
+import { useDebounced, usePlaceIcons } from "@/lib/hooks";
 import type { MaterialSummary } from "@/lib/types";
 import { Page, PageHeader } from "@/shell/Shell";
 import { Badge, Button, Card, Checkbox, cx, Empty, Input, Segmented, Skeleton, Tip } from "@/ui/core";
 import { Dialog } from "@/ui/overlay";
 import { PurchaseBadge } from "@/ui/status";
+import { PlaceGlyph } from "@/ui/glyphs";
 import { RecordPurchaseDialog, type PurchaseTarget } from "./RecordPurchaseDialog";
 
 interface AreaRow { id: string; name: string; materials: number; pending: number; partial: number; covered: number; unsuitable: number }
@@ -34,6 +35,7 @@ export function PurchasingPage() {
     setParams(next, { replace: true });
   };
   const { data: areas } = useQuery({ queryKey: ["purchasing", "areas"], queryFn: () => api.get<AreaRow[]>("/api/purchasing/areas") });
+  const placeIcon = usePlaceIcons();
   const status = view === "todo" ? undefined : view === "all" || view === "records" ? undefined : view;
   const { data, isLoading } = useQuery({
     queryKey: ["purchasing", "overview", area, status, query], enabled: view !== "records", placeholderData: keepPreviousData,
@@ -51,7 +53,7 @@ export function PurchasingPage() {
         </>}>
         <div className="scroll-thin -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1">
           <AreaChip active={!area} onClick={() => set({ area: null })} label="全部场景区" count={areas?.reduce((s, a) => s + a.pending + a.partial, 0)} />
-          {areas?.map((a) => <AreaChip key={a.id} active={a.id === area} onClick={() => set({ area: a.id })} label={a.name} count={a.pending + a.partial} />)}
+          {areas?.map((a) => <AreaChip key={a.id} active={a.id === area} onClick={() => set({ area: a.id })} label={a.name} icon={placeIcon(a.id)} count={a.pending + a.partial} />)}
         </div>
       </PageHeader>
       <Page className="space-y-4">
@@ -128,11 +130,11 @@ export function PurchasingPage() {
   );
 }
 
-function AreaChip({ active, label, count, onClick }: { active: boolean; label: string; count?: number; onClick: () => void }) {
+function AreaChip({ active, label, count, onClick, icon }: { active: boolean; label: string; count?: number; onClick: () => void; icon?: string }) {
   return (
     <button onClick={onClick} className={cx("flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[13px] transition-colors",
       active ? "border-accent/40 bg-accent-soft text-accent-ink" : "border-line bg-surface text-ink-2 hover:border-line-strong")}>
-      {label}{count !== undefined && <span className={cx("num rounded-full px-1.5 text-[11px] font-semibold", count ? "bg-amber-100 text-amber-800" : "text-ink-3")}>{count}</span>}
+      {icon !== undefined && <PlaceGlyph icon={icon} size="xs" className="-ml-1" />}{label}{count !== undefined && <span className={cx("num rounded-full px-1.5 text-[11px] font-semibold", count ? "bg-amber-100 text-amber-800" : "text-ink-3")}>{count}</span>}
     </button>
   );
 }
@@ -160,6 +162,7 @@ function Records() {
 }
 
 function ExportDialog({ open, onOpenChange, areas, initial }: { open: boolean; onOpenChange: (o: boolean) => void; areas: AreaRow[]; initial: string }) {
+  const placeIcon = usePlaceIcons();
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   useEffect(() => { if (open) setChosen(new Set(initial ? [initial] : areas.filter((a) => a.pending + a.partial > 0).map((a) => a.id))); }, [open, initial, areas]);
   const download = useMutation({
@@ -189,7 +192,7 @@ function ExportDialog({ open, onOpenChange, areas, initial }: { open: boolean; o
         {areas.map((a) => (
           <label key={a.id} className={cx("flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-[13px]", chosen.has(a.id) ? "border-accent/40 bg-accent-soft/40" : "border-line")}>
             <Checkbox checked={chosen.has(a.id)} onChange={(on) => { const n = new Set(chosen); on ? n.add(a.id) : n.delete(a.id); setChosen(n); }} />
-            <span className="flex-1 truncate">{a.name}</span><span className="num text-[12px] text-ink-3">{a.pending + a.partial}</span>
+            <PlaceGlyph icon={placeIcon(a.id)} size="xs" /><span className="flex-1 truncate">{a.name}</span><span className="num text-[12px] text-ink-3">{a.pending + a.partial}</span>
           </label>
         ))}
       </div>

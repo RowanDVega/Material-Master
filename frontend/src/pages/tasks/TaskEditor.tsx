@@ -5,8 +5,10 @@ import { toast } from "sonner";
 import { ArrowDown, ArrowLeft, ArrowUp, Info, Plus, Recycle, Trash2 } from "lucide-react";
 import { api, ApiError, errorMessage, getIdentity, newRequestId } from "@/lib/api";
 import { useAreas, useMeta } from "@/lib/hooks";
+import { ChipGroup } from "@/ui/facets";
+import { CategoryGlyph, PlaceGlyph } from "@/ui/glyphs";
 import type { MaterialSummary, TaskDetail } from "@/lib/types";
-import { Badge, Button, Card, Field, IconButton, Input, Select, Skeleton, Textarea, Tip, cx } from "@/ui/core";
+import { Badge, Button, Card, Field, IconButton, Input, Skeleton, Textarea, Tip, cx } from "@/ui/core";
 import { PurchaseBadge } from "@/ui/status";
 import { MaterialPicker } from "../materials/MaterialPicker";
 import { NewMaterialDialog } from "../materials/NewMaterialDialog";
@@ -51,6 +53,7 @@ export function TaskEditorPage() {
   useEffect(() => { if (!form.area_id && areas?.length && !taskId) setForm((f) => ({ ...f, area_id: areas[0].id })); }, [areas, taskId, form.area_id]);
 
   const scenes = useMemo(() => areas?.find((a) => a.id === form.area_id)?.scenes ?? [], [areas, form.area_id]);
+  const areaIcon = areas?.find((a) => a.id === form.area_id)?.icon;
   const keepsApproval = task && (task.status === "approved" || task.status === "published");
   const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }));
 
@@ -120,17 +123,14 @@ export function TaskEditorPage() {
         <Card className="space-y-4 p-5">
           <h2 className="text-[14px] font-semibold">基本信息</h2>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="场景区" required>
-              <Select value={form.area_id} onChange={(e) => set({ area_id: e.target.value, scene_id: "" })}>
-                {areas?.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-              </Select>
+            <Field label="场景区" required className="sm:col-span-2">
+              <ChipGroup required value={form.area_id} onChange={(v) => set({ area_id: v, scene_id: "" })}
+                options={(areas ?? []).filter((a) => !a.archived).map((a) => ({ value: a.id, label: a.name, icon: <PlaceGlyph icon={a.icon} size="xs" /> }))} />
             </Field>
-            <Field label="场景">
-              <div className="flex gap-2">
-                <Select value={form.scene_id} onChange={(e) => set({ scene_id: e.target.value })} className="flex-1">
-                  <option value="">（不指定）</option>
-                  {scenes.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                </Select>
+            <Field label="场景" className="sm:col-span-2" hint="可不选；再点一次取消">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <ChipGroup value={form.scene_id} onChange={(v) => set({ scene_id: v })}
+                  options={scenes.map((sc) => ({ value: sc.id, label: sc.name, icon: <PlaceGlyph icon={sc.icon || areaIcon} size="xs" /> }))} />
                 <SceneQuickCreate areaId={form.area_id} onCreated={(id) => set({ scene_id: id })} />
               </div>
             </Field>
@@ -184,6 +184,7 @@ export function TaskEditorPage() {
             <div className="mt-3 divide-y divide-line rounded-xl border border-line">
               {lines.map((line) => (
                 <div key={line.material_id} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
+                  <CategoryGlyph code={line.category} size="md" />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="truncate text-[13.5px] font-medium">{line.name}</span>

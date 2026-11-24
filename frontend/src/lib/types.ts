@@ -45,8 +45,8 @@ export interface MaterialSummary {
 }
 
 export interface Area {
-  id: string; name: string; description: string; archived: boolean;
-  scenes: { id: string; name: string; description: string; task_count: number }[];
+  id: string; name: string; description: string; icon: string; archived: boolean;
+  scenes: { id: string; name: string; description: string; icon: string; task_count: number }[];
   stats: Partial<Record<TaskStatus | "total" | "claimed" | "done" | "materials" | "materials_outstanding", number>>;
 }
 

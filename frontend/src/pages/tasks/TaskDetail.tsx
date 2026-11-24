@@ -6,7 +6,8 @@ import { Archive, ArchiveRestore, ArrowLeft, Boxes, CheckCircle2, Copy, Film, Mo
   RotateCcw, Send, ShieldAlert, Star, Undo2, Upload, UserCheck, UserX } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { dateTimeText, qty, relativeTime } from "@/lib/format";
-import { useAccount, useMeta } from "@/lib/hooks";
+import { useAccount, useMeta, usePlaceIcons } from "@/lib/hooks";
+import { CategoryGlyph, PlaceGlyph } from "@/ui/glyphs";
 import type { TaskDetail } from "@/lib/types";
 import { Badge, Button, Card, cx, Empty, IconButton, SectionTitle, Skeleton, Stars, Tip } from "@/ui/core";
 import { Dialog, Menu, useConfirm } from "@/ui/overlay";
@@ -30,6 +31,7 @@ export function TaskDetailPage() {
   const confirm = useConfirm();
   const { data: account } = useAccount();
   const { data: meta } = useMeta();
+  const placeIcon = usePlaceIcons();
   const { data: task, isLoading, error } = useQuery({ queryKey: ["task", taskId], queryFn: () => api.get<TaskDetail>(`/api/tasks/${taskId}`) });
   const { data: history } = useQuery({ queryKey: ["task", taskId, "history"], queryFn: () => api.get<HistoryItem[]>(`/api/tasks/${taskId}/history`) });
   const video = useRef<HTMLInputElement>(null);
@@ -174,11 +176,11 @@ export function TaskDetailPage() {
                 <tbody>
                   {task.materials.map((m) => (
                     <tr key={m.material_id + m.unit} className="border-b border-line/70 last:border-0">
-                      <td className="py-2.5 pl-5">
+                      <td className="py-2.5 pl-5"><div className="flex items-start gap-3"><CategoryGlyph code={m.category} size="md" className="mt-0.5" /><div className="min-w-0">
                         <Link to={`/materials/${m.material_id}`} className="font-medium hover:text-accent">{m.name}</Link>
                         <div className="text-[12px] text-ink-3">{m.code} · {meta?.categories.find((c) => c.code === m.category)?.name}{m.spec ? ` · ${m.spec}` : ""}</div>
                         {m.note && <div className="mt-0.5 text-[12px] text-accent-ink">{m.note}</div>}
-                      </td>
+                      </div></div></td>
                       <td className="num py-2.5">{qty(m.quantity)} {m.unit}</td>
                       <td className="py-2.5"><PoseBadge value={m.requires_pose} /></td>
                       <td className="py-2.5 pr-5">
@@ -219,7 +221,7 @@ export function TaskDetailPage() {
 
         <aside className="space-y-4">
           <Card className="divide-y divide-line text-[13px]">
-            <Info label="场景">{task.area?.name}{task.scene && <span className="text-ink-3"> / {task.scene.name}</span>}</Info>
+            <Info label="场景"><span className="inline-flex items-center gap-2"><PlaceGlyph icon={placeIcon(task.scene?.id ?? task.area?.id)} size="sm" /><span>{task.area?.name}{task.scene && <span className="text-ink-3"> / {task.scene.name}</span>}</span></span></Info>
             <Info label="提交者">{task.submitter || "—"}</Info>
             <Info label="采集"><CollectionBadge value={task.collection} claimedBy={task.claimed_by} />
               {task.claimed_by && <span className="ml-2 text-ink-3">{task.claimed_by}</span>}</Info>

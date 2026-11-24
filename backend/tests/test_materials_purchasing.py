@@ -145,3 +145,15 @@ def test_category_review_clears_on_change_or_confirm(client, app, seed):
     other = client.get(f"/api/materials/{seed['m'][1]}").json()
     other = client.patch(f"/api/materials/{other['id']}", json={"category": "kitchen", "expected_version": other["version"]}).json()
     assert other["category_review"] is False and other["category_label"] == "厨房餐具"
+
+
+def test_places_get_icons_guessed_and_editable(client):
+    area = client.post("/api/areas", json={"name": "餐厨与茶歇区"}).json()
+    scene = client.post("/api/scenes", json={"area_id": area["id"], "name": "火锅店"}).json()
+    found = next(a for a in client.get("/api/areas").json() if a["id"] == area["id"])
+    assert found["icon"] == "dining" and found["scenes"][0]["icon"] == "hotpot"
+    client.patch(f"/api/scenes/{scene['id']}", json={"icon": "restaurant"})
+    client.patch(f"/api/scenes/{scene['id']}", json={"icon": "not-an-icon"})  # unknown keys are ignored
+    found = next(a for a in client.get("/api/areas").json() if a["id"] == area["id"])
+    assert found["scenes"][0]["icon"] == "restaurant"
+    assert "hotpot" in client.get("/api/meta").json()["place_icons"]

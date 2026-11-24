@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowLeft, ArrowRight, MapPin, MoreHorizontal, Pencil, Plus, Send } from "lucide-react";
+import { ArrowLeft, ArrowRight, MoreHorizontal, Pencil, Plus, Send } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { useAreas } from "@/lib/hooks";
 import type { Area, Page as PageData, TaskSummary } from "@/lib/types";
@@ -10,6 +10,7 @@ import { Page, PageHeader } from "@/shell/Shell";
 import { Badge, Button, Card, Checkbox, cx, Empty, Field, Input, SectionTitle, Select, Skeleton, Stars, Textarea } from "@/ui/core";
 import { Dialog, Menu } from "@/ui/overlay";
 import { CollectionBadge, TaskStatusBadge } from "@/ui/status";
+import { PlaceGlyph, PlaceIconPicker } from "@/ui/glyphs";
 
 export function AreasPage() {
   const { data: areas } = useAreas();
@@ -25,9 +26,12 @@ export function AreasPage() {
             <Card key={area.id} className="group flex cursor-pointer flex-col p-5 transition-all hover:-translate-y-px hover:shadow-[var(--shadow-pop)]"
               onClick={() => navigate(`/areas/${area.id}`)}>
               <div className="flex items-start justify-between">
-                <div>
-                  <h3 className="text-[16px] font-semibold">{area.name}</h3>
-                  {area.description && <p className="mt-0.5 line-clamp-1 text-[12.5px] text-ink-3">{area.description}</p>}
+                <div className="flex min-w-0 items-center gap-3">
+                  <PlaceGlyph icon={area.icon} size="lg" />
+                  <div className="min-w-0">
+                    <h3 className="text-[16px] font-semibold">{area.name}</h3>
+                    {area.description && <p className="mt-0.5 line-clamp-1 text-[12.5px] text-ink-3">{area.description}</p>}
+                  </div>
                 </div>
                 <ArrowRight className="size-4 text-line-strong group-hover:text-ink-3" />
               </div>
@@ -40,7 +44,7 @@ export function AreasPage() {
                 ))}
               </div>
               <div className="mt-4 flex flex-wrap gap-1.5">
-                {area.scenes.slice(0, 8).map((s) => <span key={s.id} className="rounded-md bg-sunken px-2 py-0.5 text-[12px] text-ink-2">{s.name}<span className="num ml-1 text-ink-3">{s.task_count}</span></span>)}
+                {area.scenes.slice(0, 8).map((s) => <span key={s.id} className="inline-flex items-center gap-1.5 rounded-md bg-sunken py-0.5 pr-2 pl-0.5 text-[12px] text-ink-2"><PlaceGlyph icon={s.icon || area.icon} size="xs" />{s.name}<span className="num text-ink-3">{s.task_count}</span></span>)}
                 {area.scenes.length > 8 && <span className="px-1 text-[12px] text-ink-3">+{area.scenes.length - 8}</span>}
               </div>
             </Card>
@@ -54,19 +58,22 @@ export function AreasPage() {
 
 function AreaDialog({ open, onOpenChange, area }: { open: boolean; onOpenChange: (o: boolean) => void; area?: Area }) {
   const client = useQueryClient();
-  const [form, setForm] = useState({ name: "", description: "" });
-  useEffect(() => { if (open) setForm({ name: area?.name ?? "", description: area?.description ?? "" }); }, [open, area]);
+  const [form, setForm] = useState({ name: "", description: "", icon: "" });
+  useEffect(() => { if (open) setForm({ name: area?.name ?? "", description: area?.description ?? "", icon: area?.icon ?? "" }); }, [open, area]);
   const save = useMutation({
     mutationFn: () => area ? api.patch(`/api/areas/${area.id}`, form) : api.post("/api/areas", form),
     onSuccess: () => { client.invalidateQueries({ queryKey: ["areas"] }); onOpenChange(false); toast.success("已保存"); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title={area ? "编辑场景区" : "新建场景区"} width={440}
+    <Dialog open={open} onOpenChange={onOpenChange} title={area ? "编辑场景区" : "新建场景区"} width={540}
       footer={<Button variant="primary" disabled={!form.name.trim()} loading={save.isPending} onClick={() => save.mutate()}>保存</Button>}>
       <div className="space-y-3">
         <Field label="名称" required hint="习惯以“区”结尾，例如：餐厨与茶歇区"><Input autoFocus value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
         <Field label="说明"><Textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} rows={2} /></Field>
+        <Field label="图标" hint={form.icon ? undefined : "不选的话按名称自动配一个"}>
+          <PlaceIconPicker value={form.icon} onChange={(icon) => setForm({ ...form, icon })} />
+        </Field>
       </div>
     </Dialog>
   );
@@ -74,11 +81,11 @@ function AreaDialog({ open, onOpenChange, area }: { open: boolean; onOpenChange:
 
 function SceneDialog({ open, onOpenChange, areaId, scene, areas }: {
   open: boolean; onOpenChange: (o: boolean) => void; areaId: string; areas: Area[];
-  scene?: { id: string; name: string; description: string };
+  scene?: { id: string; name: string; description: string; icon: string };
 }) {
   const client = useQueryClient();
-  const [form, setForm] = useState({ name: "", description: "", area_id: areaId });
-  useEffect(() => { if (open) setForm({ name: scene?.name ?? "", description: scene?.description ?? "", area_id: areaId }); }, [open, scene, areaId]);
+  const [form, setForm] = useState({ name: "", description: "", area_id: areaId, icon: "" });
+  useEffect(() => { if (open) setForm({ name: scene?.name ?? "", description: scene?.description ?? "", area_id: areaId, icon: scene?.icon ?? "" }); }, [open, scene, areaId]);
   const save = useMutation({
     mutationFn: () => scene ? api.patch(`/api/scenes/${scene.id}`, form) : api.post("/api/scenes", form),
     onSuccess: () => { client.invalidateQueries(); onOpenChange(false); toast.success("已保存"); },
@@ -89,7 +96,7 @@ function SceneDialog({ open, onOpenChange, areaId, scene, areas }: {
     onSuccess: () => { client.invalidateQueries(); onOpenChange(false); toast.success("场景已归档"); },
   });
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title={scene ? "编辑场景" : "新建场景"} width={440}
+    <Dialog open={open} onOpenChange={onOpenChange} title={scene ? "编辑场景" : "新建场景"} width={540}
       footer={<>
         {scene && <Button variant="danger" className="mr-auto" loading={archive.isPending} onClick={() => archive.mutate()}>归档场景</Button>}
         <Button variant="primary" disabled={!form.name.trim()} loading={save.isPending} onClick={() => save.mutate()}>保存</Button>
@@ -101,6 +108,9 @@ function SceneDialog({ open, onOpenChange, areaId, scene, areas }: {
             {areas.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
           </Select></Field>}
         <Field label="说明"><Textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} rows={2} /></Field>
+        <Field label="图标" hint={form.icon ? undefined : "不选的话按名称自动配一个"}>
+          <PlaceIconPicker value={form.icon} onChange={(icon) => setForm({ ...form, icon })} />
+        </Field>
       </div>
     </Dialog>
   );
@@ -141,7 +151,7 @@ export function AreaDetailPage() {
 
   return (
     <>
-      <PageHeader title={<span className="flex items-center gap-2">{area.name}{scene && <><span className="text-ink-3">/</span>{scene.name}</>}</span>}
+      <PageHeader title={<span className="flex items-center gap-2.5"><PlaceGlyph icon={scene ? scene.icon || area.icon : area.icon} size="md" />{area.name}{scene && <><span className="text-ink-3">/</span>{scene.name}</>}</span>}
         subtitle={(scene?.description || area.description) || `${area.scenes.length} 个场景`}
         actions={<>
           <Button icon={<ArrowLeft className="size-4" />} variant="ghost" onClick={() => navigate("/areas")}>全部场景</Button>
@@ -171,7 +181,7 @@ export function AreaDetailPage() {
               <div key={sc.id} className={cx("group flex items-center rounded-lg border transition-colors",
                 sc.id === sceneId ? "border-accent/40 bg-accent-soft text-accent-ink" : "border-line bg-surface hover:border-line-strong")}>
                 <button onClick={() => setParams({ scene: sc.id })} className="flex items-center gap-1.5 py-1.5 pl-3 text-[13px]">
-                  <MapPin className="size-3.5 opacity-50" />{sc.name}<span className="num text-[12px] opacity-60">{sc.task_count}</span>
+                  <PlaceGlyph icon={sc.icon || area.icon} size="xs" />{sc.name}<span className="num text-[12px] opacity-60">{sc.task_count}</span>
                 </button>
                 <Menu trigger={<button className="px-1.5 py-1.5 opacity-0 group-hover:opacity-60 hover:!opacity-100"><MoreHorizontal className="size-3.5" /></button>}
                   items={[{ label: "编辑 / 移动 / 归档", icon: <Pencil />, onSelect: () => setSceneDialog({ open: true, scene: sc }) }]} />
