@@ -139,7 +139,7 @@ function AreaCard({ area, onClick }: { area: Area; onClick: () => void }) {
 
 function TodoRow({ icon, label, value, hint, onClick }: { icon: React.ReactNode; label: string; value?: number; hint: string; onClick: () => void }) {
   return (
-    <button onClick={onClick} className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-[#fbfaf8]">
+    <button onClick={onClick} className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-[#f8f6ef]">
       <span className="grid size-8 place-items-center rounded-lg bg-sunken text-ink-2">{icon}</span>
       <span className="min-w-0 flex-1">
         <span className="block text-[13.5px] font-medium">{label}</span>

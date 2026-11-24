@@ -163,7 +163,7 @@ export function MaterialDetailPage() {
             <SectionTitle>使用此物料的任务 <span className="num text-ink-3">{tasks?.total ?? ""}</span></SectionTitle>
             <Card className="divide-y divide-line">
               {tasks?.items.map((t) => (
-                <Link key={t.id} to={`/tasks/${t.id}`} className="flex items-center gap-3 px-4 py-2.5 hover:bg-[#fbfaf8]">
+                <Link key={t.id} to={`/tasks/${t.id}`} className="flex items-center gap-3 px-4 py-2.5 hover:bg-[#f8f6ef]">
                   <span className="font-mono text-[11.5px] text-ink-3">{t.code}</span>
                   <span className="min-w-0 flex-1 truncate text-[13.5px]">{t.name_zh}</span>
                   {t.combo && <Badge tone="violet">{t.combo.code}</Badge>}
@@ -199,7 +199,7 @@ export function MaterialDetailPage() {
             <div className="flex items-center justify-between"><span className="text-[12.5px] text-ink-3">采购状态</span><PurchaseBadge status={m.purchase.status} /></div>
             <div className="grid grid-cols-3 gap-2 text-center">
               {([["需要", m.purchase.required], ["已购", m.purchase.bought], ["还缺", m.purchase.outstanding]] as const).map(([l, n]) => (
-                <div key={l} className="rounded-lg bg-[#fbfaf8] py-2"><div className="num text-[18px] font-semibold">{qty(n)}</div><div className="text-[11.5px] text-ink-3">{l}</div></div>
+                <div key={l} className="rounded-lg bg-[#f8f6ef] py-2"><div className="num text-[18px] font-semibold">{qty(n)}</div><div className="text-[11.5px] text-ink-3">{l}</div></div>
               ))}
             </div>
             <p className="text-[11.5px] leading-relaxed text-ink-3">需要量 = 各场景区内已发布任务用量之和，取最大的区（物料在各区间共用）+ 手工补购。</p>

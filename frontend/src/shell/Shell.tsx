@@ -45,7 +45,7 @@ export function Shell() {
 
   return (
     <div className="flex h-dvh overflow-hidden">
-      <aside className="hidden w-[228px] shrink-0 flex-col border-r border-line bg-[#fbfaf7] md:flex">
+      <aside className="hidden w-[228px] shrink-0 flex-col border-r border-line bg-[#efebe1] md:flex">
         <div className="flex items-center gap-2.5 px-5 pt-5 pb-6">
           <div className="grid size-8 place-items-center rounded-[9px] bg-accent text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.2)]">
             <svg viewBox="0 0 32 32" className="size-5"><path d="M9 11h14M9 16h9M9 21h11" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" fill="none" /></svg>

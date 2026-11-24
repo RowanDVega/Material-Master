@@ -146,7 +146,7 @@ export function TaskDetailPage() {
                 return (
                   <div key={i}>
                     {header && member && (
-                      <Link to={`/tasks/${member.id}`} className="flex items-center gap-2 bg-[#fbfaf8] px-5 py-2 text-[12.5px] font-medium text-ink-2 hover:text-accent">
+                      <Link to={`/tasks/${member.id}`} className="flex items-center gap-2 bg-[#f8f6ef] px-5 py-2 text-[12.5px] font-medium text-ink-2 hover:text-accent">
                         <span className="font-mono text-ink-3">{member.code}</span>{member.name_zh}
                       </Link>
                     )}
@@ -167,7 +167,7 @@ export function TaskDetailPage() {
             <SectionTitle>物料 <span className="num text-ink-3">{task.materials.length}</span></SectionTitle>
             <Card className="overflow-hidden">
               <table className="w-full text-left text-[13px]">
-                <thead><tr className="border-b border-line bg-[#fbfaf8] text-[12px] text-ink-3">
+                <thead><tr className="border-b border-line bg-[#f8f6ef] text-[12px] text-ink-3">
                   <th className="py-2 pl-5 font-medium">物料</th><th className="w-20 py-2 font-medium">数量</th>
                   <th className="w-28 py-2 font-medium">pose</th><th className="w-28 py-2 pr-5 font-medium">采购</th>
                 </tr></thead>
@@ -198,7 +198,7 @@ export function TaskDetailPage() {
               <SectionTitle>组合成员</SectionTitle>
               <Card className="divide-y divide-line">
                 {task.members.map((m, i) => (
-                  <Link key={m.id} to={`/tasks/${m.id}`} className="flex items-center gap-3 px-5 py-3 hover:bg-[#fbfaf8]">
+                  <Link key={m.id} to={`/tasks/${m.id}`} className="flex items-center gap-3 px-5 py-3 hover:bg-[#f8f6ef]">
                     <span className="num text-[12px] text-ink-3">{i + 1}</span>
                     <span className="font-mono text-[12px] text-ink-3">{m.code}</span>
                     <span className="min-w-0 flex-1 truncate font-medium">{m.name_zh}</span>

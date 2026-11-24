@@ -4,21 +4,22 @@
 /* Design tokens. Warm neutrals, one teal accent, status hues used sparingly. */
 @theme {
   --font-sans: "Inter Variable", "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-serif: "Tiempos Headline", "Copernicus", "Source Serif 4", "Songti SC", "Noto Serif SC", Georgia, serif;
   --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
 
-  --color-canvas: #f6f5f2;
-  --color-surface: #ffffff;
-  --color-sunken: #efede8;
-  --color-line: #e6e3dc;
-  --color-line-strong: #d6d2c8;
-  --color-ink: #1d1c1a;
-  --color-ink-2: #57544e;
-  --color-ink-3: #8f8b82;
+  --color-canvas: #f5f4ed;
+  --color-surface: #fffefb;
+  --color-sunken: #ede9de;
+  --color-line: #e3ded1;
+  --color-line-strong: #cfc8b8;
+  --color-ink: #141413;
+  --color-ink-2: #4a4843;
+  --color-ink-3: #87837a;
 
-  --color-accent: #0f766e;
-  --color-accent-hover: #0b5f58;
-  --color-accent-soft: #e3f1ee;
-  --color-accent-ink: #0b4f49;
+  --color-accent: #c96442;
+  --color-accent-hover: #b0532f;
+  --color-accent-soft: #f7e6dd;
+  --color-accent-ink: #8c3d22;
 
   --radius-card: 14px;
   --shadow-card: 0 1px 0 rgb(29 28 26 / 0.03), 0 1px 3px rgb(29 28 26 / 0.06);
@@ -28,9 +29,10 @@
 @layer base {
   html { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
   body { @apply bg-canvas text-ink text-[14px] leading-[1.55]; font-feature-settings: "cv11", "ss01", "tnum"; }
-  ::selection { background: #0f766e22; }
+  ::selection { background: #c9644233; }
   :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 6px; }
   input, textarea, select, button { font: inherit; color: inherit; }
+  h1 { font-family: var(--font-serif); font-weight: 500 !important; letter-spacing: -0.01em; }
 }
 
 @layer components {

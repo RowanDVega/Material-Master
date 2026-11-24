@@ -73,7 +73,7 @@ export function PurchasingPage() {
         {view === "records" ? <Records /> : (
           <div className="card overflow-hidden">
             <table className="w-full text-left">
-              <thead><tr className="border-b border-line bg-[#fbfaf8] text-[12px] text-ink-3">
+              <thead><tr className="border-b border-line bg-[#f8f6ef] text-[12px] text-ink-3">
                 <th className="py-2.5 pl-4 font-medium">物料</th>
                 <th className="w-24 text-right font-medium">{area ? "本区需要" : "需要"}</th>
                 <th className="w-20 text-right font-medium">已购</th><th className="w-20 text-right font-medium">还缺</th>
@@ -82,7 +82,7 @@ export function PurchasingPage() {
               <tbody>
                 {isLoading && Array.from({ length: 8 }, (_, i) => <tr key={i}><td colSpan={7} className="px-4 py-2"><Skeleton className="h-10" /></td></tr>)}
                 {items.map((m) => (
-                  <tr key={m.id} className="border-b border-line/70 last:border-0 hover:bg-[#fbfaf8]">
+                  <tr key={m.id} className="border-b border-line/70 last:border-0 hover:bg-[#f8f6ef]">
                     <td className="py-2 pl-4">
                       <div className="flex items-center gap-3">
                         {m.photo ? <img src={m.photo} alt="" loading="lazy" className="size-10 shrink-0 rounded-lg object-cover ring-1 ring-line" />
@@ -193,7 +193,7 @@ function ExportDialog({ open, onOpenChange, areas, initial }: { open: boolean; o
           </label>
         ))}
       </div>
-      <div className="mt-4 rounded-xl bg-[#fbfaf8] px-4 py-3 text-[12.5px] leading-relaxed text-ink-2">
+      <div className="mt-4 rounded-xl bg-[#f8f6ef] px-4 py-3 text-[12.5px] leading-relaxed text-ink-2">
         <b>填写方法：</b>“状态”列选择 已采购 / 不适用 / 复用已有；已采购需填采购日期，并把实物照片插入“实物照片”单元格（Excel 插入图片或“置于单元格内”均可，支持 HEIC）；不适用和复用已有请在备注中说明。
       </div>
     </Dialog>
@@ -245,7 +245,7 @@ function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o:
           <div className="flex flex-wrap gap-2">{Object.entries(preview.counts).map(([k, n]) => n ? <Badge key={k} tone={label[k as PreviewRow["action"]]?.[1]}>{label[k as PreviewRow["action"]]?.[0] ?? k} {n}</Badge> : null)}</div>
           <div className="overflow-hidden rounded-xl border border-line">
             <table className="w-full text-left text-[12.5px]">
-              <thead><tr className="border-b border-line bg-[#fbfaf8] text-ink-3"><th className="py-2 pl-3 font-medium">位置</th><th className="font-medium">物料</th>
+              <thead><tr className="border-b border-line bg-[#f8f6ef] text-ink-3"><th className="py-2 pl-3 font-medium">位置</th><th className="font-medium">物料</th>
                 <th className="font-medium">处理</th><th className="font-medium">数量</th><th className="font-medium">日期</th><th className="font-medium">照片</th><th className="pr-3 font-medium">说明</th></tr></thead>
               <tbody>{preview.rows.filter((r) => r.action !== "skip").map((r) => (
                 <tr key={r.row_key} className={cx("border-b border-line/70 last:border-0", r.action === "error" && "bg-amber-50/60")}>

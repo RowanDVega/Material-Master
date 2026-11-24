@@ -72,7 +72,7 @@ export function MaterialsPage() {
         </div>
         <div className="card overflow-hidden">
           <table className="w-full text-left">
-            <thead><tr className="border-b border-line bg-[#fbfaf8] text-[12px] text-ink-3">
+            <thead><tr className="border-b border-line bg-[#f8f6ef] text-[12px] text-ink-3">
               <th className="py-2.5 pl-4 font-medium">物料</th><th className="w-32 font-medium">类别 / 结构</th>
               <th className="w-28 font-medium">pose</th><th className="w-28 font-medium">采购</th>
               <th className="w-16 text-right font-medium">任务</th><th className="w-24 pl-6 font-medium">管理人</th><th className="w-10" />
@@ -80,7 +80,7 @@ export function MaterialsPage() {
             <tbody>
               {isLoading && Array.from({ length: 10 }, (_, i) => <tr key={i}><td colSpan={7} className="px-4 py-2"><Skeleton className="h-10" /></td></tr>)}
               {data?.items.map((m) => (
-                <tr key={m.id} onClick={() => navigate(`/materials/${m.id}`)} className="group cursor-pointer border-b border-line/70 last:border-0 hover:bg-[#fbfaf8]">
+                <tr key={m.id} onClick={() => navigate(`/materials/${m.id}`)} className="group cursor-pointer border-b border-line/70 last:border-0 hover:bg-[#f8f6ef]">
                   <td className="py-2 pl-4">
                     <div className="flex items-center gap-3">
                       {m.photo ? <img src={m.photo} alt="" loading="lazy" className="size-10 shrink-0 rounded-lg object-cover ring-1 ring-line" />

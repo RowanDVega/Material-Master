@@ -33,7 +33,7 @@ export function AreasPage() {
               </div>
               <div className="mt-4 grid grid-cols-4 gap-2 text-center">
                 {([["任务", area.stats.total], ["已发布", area.stats.published], ["待发布", area.stats.approved], ["待采购", area.stats.materials_outstanding]] as const).map(([l, n]) => (
-                  <div key={l} className="rounded-lg bg-[#fbfaf8] py-2">
+                  <div key={l} className="rounded-lg bg-[#f8f6ef] py-2">
                     <div className="num text-[17px] font-semibold">{n ?? 0}</div>
                     <div className="text-[11.5px] text-ink-3">{l}</div>
                   </div>
@@ -191,7 +191,7 @@ export function AreaDetailPage() {
             <Card className="px-5 py-6 text-center text-[13px] text-ink-3">{scene ? "该场景" : "该区"}没有等待发布的任务</Card>
           ) : (
             <Card className="divide-y divide-line">
-              <div className="flex items-center gap-3 bg-[#fbfaf8] px-5 py-2 text-[12px] text-ink-3">
+              <div className="flex items-center gap-3 bg-[#f8f6ef] px-5 py-2 text-[12px] text-ink-3">
                 <Checkbox checked={chosen.size === publishable.length} indeterminate={chosen.size > 0 && chosen.size < publishable.length}
                   onChange={(on) => setChosen(on ? new Set(publishable.map((t) => t.id)) : new Set())} />
                 已审核通过、尚未发布的任务。发布后其物料进入采购清单。
@@ -216,7 +216,7 @@ export function AreaDetailPage() {
           </SectionTitle>
           <Card className="divide-y divide-line">
             {recent?.items.map((t) => (
-              <Link key={t.id} to={`/tasks/${t.id}`} className="flex items-center gap-3 px-5 py-2.5 hover:bg-[#fbfaf8]">
+              <Link key={t.id} to={`/tasks/${t.id}`} className="flex items-center gap-3 px-5 py-2.5 hover:bg-[#f8f6ef]">
                 <span className="font-mono text-[11.5px] text-ink-3">{t.code}</span>
                 <span className="min-w-0 flex-1 truncate text-[13.5px]">{t.name_zh}</span>
                 <CollectionBadge value={t.collection} claimedBy={t.claimed_by} />

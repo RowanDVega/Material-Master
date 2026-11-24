@@ -78,7 +78,7 @@ function Drafts({ drafts }: { drafts?: Draft[] }) {
               <div className="mt-4 space-y-1.5">
                 <div className="text-[12px] font-medium text-ink-3">可能是这些已有物料之一：</div>
                 {d.candidates.map((c) => (
-                  <div key={c.id} className="flex items-start gap-3 rounded-xl bg-[#fbfaf8] px-3 py-2.5">
+                  <div key={c.id} className="flex items-start gap-3 rounded-xl bg-[#f8f6ef] px-3 py-2.5">
                     <div className="min-w-0 flex-1">
                       <Link to={`/materials/${c.id}`} target="_blank" className="text-[13.5px] font-medium hover:text-accent">
                         <span className="font-mono text-[12px] text-ink-3">{c.code}</span> {c.name}</Link>

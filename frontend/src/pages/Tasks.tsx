@@ -116,7 +116,7 @@ export function TasksPage() {
         <div className="card overflow-hidden">
           <table className="w-full border-collapse text-left">
             <thead>
-              <tr className="border-b border-line bg-[#fbfaf8] text-[12px] font-medium text-ink-3">
+              <tr className="border-b border-line bg-[#f8f6ef] text-[12px] font-medium text-ink-3">
                 <th className="w-10 py-2.5 pl-4"><Checkbox checked={allOnPage} indeterminate={!allOnPage && pageIds.some((id) => selected.has(id))}
                   onChange={(on) => { const next = new Map(selected); data?.items.forEach((t) => on ? next.set(t.id, t) : next.delete(t.id)); setSelected(next); }} /></th>
                 <th className="py-2.5 pr-4 font-medium">任务</th>
@@ -133,7 +133,7 @@ export function TasksPage() {
               ))}
               {data?.items.map((task) => (
                 <tr key={task.id} onClick={() => navigate(`/tasks/${task.id}`)}
-                  className={cx("group cursor-pointer border-b border-line/70 transition-colors last:border-0 hover:bg-[#fbfaf8]",
+                  className={cx("group cursor-pointer border-b border-line/70 transition-colors last:border-0 hover:bg-[#f8f6ef]",
                     selected.has(task.id) && "bg-accent-soft/40 hover:bg-accent-soft/60")}>
                   <td className="py-3 pl-4 align-top"><Checkbox checked={selected.has(task.id)} onChange={(on) => toggle(task, on)} /></td>
                   <td className="py-3 pr-4">

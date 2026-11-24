@@ -177,7 +177,7 @@ export function ReviewSessionPage() {
                     {s.member_code && (i === 0 || snap.steps[i - 1].member_code !== s.member_code) && (
                       <div className="mt-4 mb-1 text-[12px] font-semibold tracking-wide text-ink-3">{s.member_code} · {snap.members.find((m) => m.code === s.member_code)?.name_zh}</div>
                     )}
-                    <div className="flex gap-4 rounded-xl px-3 py-3 hover:bg-[#fbfaf8]">
+                    <div className="flex gap-4 rounded-xl px-3 py-3 hover:bg-[#f8f6ef]">
                       <span className="num mt-0.5 grid size-7 shrink-0 place-items-center rounded-full bg-accent-soft text-[13px] font-semibold text-accent-ink">{i + 1}</span>
                       <div className="grid flex-1 gap-1 md:grid-cols-2 md:gap-6">
                         <p className="text-[15px] leading-relaxed">{s.text_zh}</p>
@@ -189,7 +189,7 @@ export function ReviewSessionPage() {
               </ol>
             </div>
           </section>
-          <aside className="scroll-thin min-h-0 overflow-y-auto border-l border-line bg-[#fbfaf8] px-5 py-6">
+          <aside className="scroll-thin min-h-0 overflow-y-auto border-l border-line bg-[#f8f6ef] px-5 py-6">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-[13px] font-semibold text-ink-2">物料 · 是否需要估计 pose</h2>
               <span className="text-[12px] text-ink-3">{snap.materials.filter((m) => poses[m.material_id] === undefined).length

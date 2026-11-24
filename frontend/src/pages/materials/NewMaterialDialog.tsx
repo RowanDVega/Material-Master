@@ -88,7 +88,7 @@ export function NewMaterialDialog({ open, onOpenChange, initialName = "", onPick
             <Field label="品牌"><Input value={form.brand} onChange={(e) => set({ brand: e.target.value })} /></Field>
             <Field label="规格"><Input value={form.spec} onChange={(e) => set({ spec: e.target.value })} placeholder="尺寸、型号、颜色…" /></Field>
           </div>
-          <div className="space-y-2 rounded-xl border border-line bg-[#fbfaf8] p-3">
+          <div className="space-y-2 rounded-xl border border-line bg-[#f8f6ef] p-3">
             <div className="flex items-center justify-between">
               <span className="label">购买方式</span>
               <Segmented size="sm" value={form.link.kind} onChange={(kind) => set({ link: { ...form.link, kind } })}

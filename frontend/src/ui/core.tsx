@@ -10,8 +10,8 @@ type Variant = "primary" | "secondary" | "ghost" | "danger" | "subtle";
 type Size = "sm" | "md" | "lg";
 
 const variants: Record<Variant, string> = {
-  primary: "bg-accent text-white hover:bg-accent-hover shadow-[inset_0_1px_0_rgb(255_255_255/0.12),0_1px_2px_rgb(15_118_110/0.3)]",
-  secondary: "bg-surface text-ink border border-line hover:border-line-strong hover:bg-[#fbfaf8] shadow-[0_1px_1px_rgb(0_0_0/0.03)]",
+  primary: "bg-accent text-white hover:bg-accent-hover shadow-[inset_0_1px_0_rgb(255_255_255/0.12),0_1px_2px_rgb(201_100_66/0.3)]",
+  secondary: "bg-surface text-ink border border-line hover:border-line-strong hover:bg-[#f8f6ef] shadow-[0_1px_1px_rgb(0_0_0/0.03)]",
   ghost: "text-ink-2 hover:bg-sunken hover:text-ink",
   subtle: "bg-sunken text-ink-2 hover:text-ink hover:bg-[#e8e5de]",
   danger: "bg-surface text-rose-700 border border-rose-200 hover:bg-rose-50",
