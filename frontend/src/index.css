@@ -1,0 +1,53 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+
+/* Design tokens. Warm neutrals, one teal accent, status hues used sparingly. */
+@theme {
+  --font-sans: "Inter Variable", "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+
+  --color-canvas: #f6f5f2;
+  --color-surface: #ffffff;
+  --color-sunken: #efede8;
+  --color-line: #e6e3dc;
+  --color-line-strong: #d6d2c8;
+  --color-ink: #1d1c1a;
+  --color-ink-2: #57544e;
+  --color-ink-3: #8f8b82;
+
+  --color-accent: #0f766e;
+  --color-accent-hover: #0b5f58;
+  --color-accent-soft: #e3f1ee;
+  --color-accent-ink: #0b4f49;
+
+  --radius-card: 14px;
+  --shadow-card: 0 1px 0 rgb(29 28 26 / 0.03), 0 1px 3px rgb(29 28 26 / 0.06);
+  --shadow-pop: 0 12px 32px -8px rgb(29 28 26 / 0.18), 0 2px 6px rgb(29 28 26 / 0.06);
+}
+
+@layer base {
+  html { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+  body { @apply bg-canvas text-ink text-[14px] leading-[1.55]; font-feature-settings: "cv11", "ss01", "tnum"; }
+  ::selection { background: #0f766e22; }
+  :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 6px; }
+  input, textarea, select, button { font: inherit; color: inherit; }
+}
+
+@layer components {
+  .card { @apply bg-surface border border-line rounded-[var(--radius-card)] shadow-[var(--shadow-card)]; }
+  .field { @apply w-full h-9 rounded-lg border border-line bg-surface px-3 text-[14px] placeholder:text-ink-3
+           transition-[border,box-shadow] outline-none hover:border-line-strong
+           focus:border-accent focus:ring-3 focus:ring-accent/15; }
+  textarea.field { @apply h-auto py-2 leading-relaxed; }
+  .label { @apply text-[12.5px] font-medium text-ink-2; }
+  .kbd { @apply inline-flex items-center rounded border border-line bg-sunken px-1.5 text-[11px] font-medium text-ink-3; }
+  .num { font-variant-numeric: tabular-nums; }
+  .scroll-thin { scrollbar-width: thin; scrollbar-color: var(--color-line-strong) transparent; }
+}
+
+@keyframes fade-in { from { opacity: 0 } to { opacity: 1 } }
+@keyframes pop-in { from { opacity: 0; transform: translateY(4px) scale(.98) } to { opacity: 1; transform: none } }
+@keyframes slide-in { from { transform: translateX(24px); opacity: 0 } to { transform: none; opacity: 1 } }
+.anim-fade { animation: fade-in .16s ease-out }
+.anim-pop { animation: pop-in .18s cubic-bezier(.2,.8,.2,1) }
+.anim-slide { animation: slide-in .22s cubic-bezier(.2,.8,.2,1) }

@@ -1,0 +1,393 @@
+"""Materials: catalogue, similar-item lookup, creation with duplicate guard, merging."""
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
+from uuid import UUID
+
+from rapidfuzz import fuzz, process
+from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.orm import Session
+
+from ..enums import CATEGORY_BY_CODE, FOOD_NOTICE, STRUCTURES
+from ..errors import AppError, invalid
+from ..models import (Material, MaterialAlias, MaterialDistinctPair, MaterialDraft, MaterialLink, Purchase,
+                      PurchaseRequest, StoredFile, Task, TaskMaterial)
+from . import coverage
+from .common import audit, check_version, clean, get, like, norm, num
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def code(m: Material) -> str:
+    return f"M{m.code:04d}"
+
+
+def resolve(db: Session, material_id) -> Material:
+    """Follow merges so old links keep working."""
+    m = get(db, Material, material_id, "物料")
+    seen = set()
+    while m.merged_into_id and m.id not in seen:
+        seen.add(m.id)
+        m = get(db, Material, m.merged_into_id, "物料")
+    return m
+
+
+# ── reading ───────────────────────────────────────────────────────────────────
+
+def summary(m: Material, cov: list | None = None, extra: dict | None = None) -> dict:
+    status = coverage.material_status(cov)
+    required = sum((c.required for c in cov or []), start=0)
+    bought = sum((c.bought for c in cov or []), start=0)
+    outstanding = sum((c.outstanding for c in cov or []), start=0)
+    return {
+        "id": str(m.id), "code": code(m), "name": m.name, "category": m.category,
+        "category_label": CATEGORY_BY_CODE[m.category].name, "structure": m.structure,
+        "structure_label": STRUCTURES.get(m.structure, m.structure), "brand": m.brand, "spec": m.spec,
+        "manager": m.manager, "memo": m.memo, "requires_pose": m.requires_pose, "reusable": m.reusable,
+        "unsuitable": m.unsuitable, "unsuitable_reason": m.unsuitable_reason,
+        "archived": m.archived_at is not None, "merged_into_id": str(m.merged_into_id) if m.merged_into_id else None,
+        "purchase": {"status": status, "label": coverage.STATUS_LABELS.get(status, "无需求"),
+                     "required": num(required) if cov else 0, "bought": num(bought) if cov else 0,
+                     "outstanding": num(outstanding) if cov else 0},
+        "version": m.version, "updated_at": m.updated_at,
+        **(extra or {}),
+    }
+
+
+def query(db: Session, *, q: str = "", category: str | None = None, structure: str | None = None,
+          manager: str | None = None, purchase: str | None = None, has_link: bool | None = None,
+          pose: str | None = None, archived: bool = False, sort: str = "code"):
+    stmt = select(Material).where(Material.merged_into_id.is_(None))
+    stmt = stmt.where(Material.archived_at.is_not(None) if archived else Material.archived_at.is_(None))
+    if category:
+        stmt = stmt.where(Material.category == category)
+    if structure:
+        stmt = stmt.where(Material.structure == structure)
+    if manager is not None:
+        stmt = stmt.where(Material.manager == manager)
+    if pose in ("yes", "no", "unset"):
+        stmt = stmt.where(Material.requires_pose.is_(None) if pose == "unset" else Material.requires_pose.is_(pose == "yes"))
+    if has_link is not None:
+        linked = select(MaterialLink.material_id).where(MaterialLink.archived_at.is_(None), MaterialLink.url != "")
+        stmt = stmt.where(Material.id.in_(linked) if has_link else Material.id.not_in(linked))
+    if q := q.strip():
+        pattern = like(q)
+        conditions = [Material.name.ilike(pattern), Material.spec.ilike(pattern), Material.brand.ilike(pattern),
+                      Material.memo.ilike(pattern), Material.manager.ilike(pattern),
+                      Material.id.in_(select(MaterialAlias.material_id).where(MaterialAlias.alias.ilike(pattern)))]
+        digits = q.upper().removeprefix("M")
+        if digits.isdigit():
+            conditions.append(Material.code == int(digits))
+        stmt = stmt.where(or_(*conditions))
+    order = {"code": (Material.code.desc(),), "name": (Material.name, Material.code),
+             "updated": (Material.updated_at.desc(),)}.get(sort, (Material.code.desc(),))
+    return stmt.order_by(*order)
+
+
+def page(db: Session, stmt, page_no: int, page_size: int, purchase: str | None = None) -> dict:
+    page_no, page_size = max(page_no, 1), min(max(page_size, 1), 200)
+    if purchase:
+        rows = list(db.scalars(stmt))
+        cov = coverage.by_material(db, {m.id for m in rows})
+        rows = [m for m in rows if coverage.material_status(cov.get(m.id)) == purchase]
+        total, chosen = len(rows), rows[(page_no - 1) * page_size: page_no * page_size]
+    else:
+        total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery()))
+        chosen = list(db.scalars(stmt.offset((page_no - 1) * page_size).limit(page_size)))
+        cov = coverage.by_material(db, {m.id for m in chosen}) if chosen else {}
+    ids = [m.id for m in chosen]
+    usage = dict(db.execute(select(TaskMaterial.material_id, func.count(func.distinct(TaskMaterial.task_id)))
+                            .join(Task, Task.id == TaskMaterial.task_id)
+                            .where(TaskMaterial.material_id.in_(ids), Task.archived_at.is_(None))
+                            .group_by(TaskMaterial.material_id)).all()) if ids else {}
+    links = {}
+    for link in db.scalars(select(MaterialLink).where(MaterialLink.material_id.in_(ids), MaterialLink.archived_at.is_(None),
+                                                       MaterialLink.url != "").order_by(MaterialLink.created_at)):
+        links.setdefault(link.material_id, link.url)
+    photos = {}
+    for f in db.scalars(select(StoredFile).where(StoredFile.material_id.in_(ids), StoredFile.kind == "photo",
+                                                  StoredFile.deleted_at.is_(None)).order_by(StoredFile.created_at.desc())):
+        photos.setdefault(f.material_id, f"/api/files/{f.id}?thumb=1")
+    items = [summary(m, cov.get(m.id), {"task_count": usage.get(m.id, 0), "link": links.get(m.id),
+                                        "photo": photos.get(m.id)}) for m in chosen]
+    return {"items": items, "total": total, "page": page_no, "page_size": page_size}
+
+
+def detail(db: Session, material_id) -> dict:
+    m = resolve(db, material_id)
+    cov = coverage.by_material(db, {m.id}).get(m.id, [])
+    links = [link_dict(link) for link in db.scalars(select(MaterialLink).where(MaterialLink.material_id == m.id)
+                                                    .order_by(MaterialLink.archived_at.nulls_first(), MaterialLink.created_at))]
+    aliases = [a.alias for a in db.scalars(select(MaterialAlias).where(MaterialAlias.material_id == m.id))]
+    merged = [{"id": str(x.id), "code": code(x), "name": x.name}
+              for x in db.scalars(select(Material).where(Material.merged_into_id == m.id))]
+    photos = [{"id": str(f.id), "url": f"/api/files/{f.id}", "thumb": f"/api/files/{f.id}?thumb=1",
+               "purchase_id": str(f.purchase_id) if f.purchase_id else None, "created_at": f.created_at,
+               "name": f.original_name}
+              for f in db.scalars(select(StoredFile).where(StoredFile.material_id == m.id, StoredFile.kind == "photo",
+                                                            StoredFile.deleted_at.is_(None)).order_by(StoredFile.created_at.desc()))]
+    usage = [{"area_id": str(c_area), "required": num(q)} for c in cov for c_area, q in c.by_area.items()]
+    result = summary(m, cov, {
+        "notes": m.notes, "provenance": m.provenance, "aliases": aliases, "links": links, "merged": merged,
+        "photos": photos, "mesh_path": m.mesh_path, "reusable_note": m.reusable_note,
+        "food_notice": FOOD_NOTICE if m.category == "food_props" else "", "usage_by_area": usage,
+        "requested_id": str(material_id),
+    })
+    return result
+
+
+def link_dict(link: MaterialLink) -> dict:
+    return {"id": str(link.id), "kind": link.kind, "url": link.url, "shop": link.shop, "spec": link.spec,
+            "notes": link.notes, "archived": link.archived_at is not None}
+
+
+# ── similar items ─────────────────────────────────────────────────────────────
+
+def similar(db: Session, name: str, spec: str = "", exclude: UUID | None = None, limit: int = 8) -> list[dict]:
+    """Fuzzy match on names and aliases of active materials (about a thousand rows: done in memory)."""
+    key = norm(name)
+    if len(key) < 1:
+        return []
+    choices: dict[str, tuple[UUID, str]] = {}
+    for mid, mname in db.execute(select(Material.id, Material.name).where(Material.merged_into_id.is_(None),
+                                                                           Material.archived_at.is_(None))):
+        choices[f"{mid}:n"] = (mid, norm(mname))
+    for mid, alias in db.execute(select(MaterialAlias.material_id, MaterialAlias.alias)):
+        choices[f"{mid}:a:{alias}"] = (mid, norm(alias))
+    scored: dict[UUID, float] = {}
+    for _, score, k in process.extract(key, {k: v[1] for k, v in choices.items()}, scorer=fuzz.WRatio, limit=60):
+        mid = choices[k][0]
+        exact = choices[k][1] == key
+        value = 100.0 if exact else score
+        if mid != exclude and value >= 60:
+            scored[mid] = max(scored.get(mid, 0), value)
+    best = sorted(scored.items(), key=lambda x: -x[1])[:limit]
+    if not best:
+        return []
+    rows = {m.id: m for m in db.scalars(select(Material).where(Material.id.in_([mid for mid, _ in best])))}
+    cov = coverage.by_material(db, set(rows))
+    return [summary(rows[mid], cov.get(mid), {"similarity": round(score), "exact": score >= 100}) for mid, score in best]
+
+
+# ── writing ───────────────────────────────────────────────────────────────────
+
+def _validate_link(item: dict) -> dict:
+    kind = item.get("kind", "online")
+    url = clean(item.get("url"))
+    if kind not in ("online", "offline"):
+        raise invalid("购买方式只能是网购或线下。")
+    if kind == "online" or url:
+        parsed = urlsplit(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise invalid("网购链接需要以 http:// 或 https:// 开头。")
+    return {"kind": kind, "url": url[:4000], "shop": clean(item.get("shop"))[:300],
+            "spec": clean(item.get("spec"))[:3000], "notes": clean(item.get("notes"))[:5000]}
+
+
+def _fields(payload: dict, partial: bool = False) -> dict:
+    out = {}
+    if not partial or "name" in payload:
+        name = clean(payload.get("name"))[:300]
+        if not name:
+            raise invalid("请填写物料名称。")
+        out["name"] = name
+    if not partial or "category" in payload:
+        if payload.get("category") not in CATEGORY_BY_CODE:
+            raise invalid("请选择标准类别（12 类之一）。")
+        out["category"] = payload["category"]
+    if not partial or "structure" in payload:
+        if payload.get("structure") not in STRUCTURES:
+            raise invalid("请选择结构类型。")
+        out["structure"] = payload["structure"]
+    for field, limit in (("brand", 200), ("spec", 3000), ("notes", 20000), ("memo", 5000), ("manager", 100),
+                         ("mesh_path", 4000), ("unsuitable_reason", 2000), ("reusable_note", 2000)):
+        if field in payload:
+            out[field] = clean(payload.get(field))[:limit]
+    for field in ("reusable", "unsuitable"):
+        if field in payload:
+            out[field] = bool(payload[field])
+    if "requires_pose" in payload:
+        value = payload["requires_pose"]
+        out["requires_pose"] = None if value is None else bool(value)
+    return out
+
+
+def _set_aliases(db: Session, m: Material, aliases: list[str]):
+    db.execute(delete(MaterialAlias).where(MaterialAlias.material_id == m.id))
+    seen = set()
+    for alias in aliases[:50]:
+        alias = clean(alias)[:300]
+        key = norm(alias)
+        if alias and key not in seen and key != norm(m.name):
+            seen.add(key)
+            db.add(MaterialAlias(material_id=m.id, alias=alias, alias_key=key))
+
+
+def create(db: Session, payload: dict, actor: str) -> Material:
+    fields = _fields(payload)
+    if not payload.get("confirm_distinct"):
+        exact = [s for s in similar(db, fields["name"]) if s["exact"]]
+        if exact:
+            raise AppError("possible_duplicate", "物料库中已有同名物料，请确认是否为同一款。", 409, {"candidates": exact})
+    links = [_validate_link(link) for link in payload.get("links", [])]
+    m = Material(**fields)
+    db.add(m)
+    db.flush()
+    _set_aliases(db, m, payload.get("aliases", []))
+    for link in links:
+        db.add(MaterialLink(material_id=m.id, **link))
+    for other in payload.get("distinct_from", []):
+        mark_distinct(db, m.id, UUID(str(other)), actor)
+    audit(db, "material", m.id, "created", actor, name=m.name)
+    db.flush()
+    return m
+
+
+def update_material(db: Session, material_id, payload: dict, actor: str) -> Material:
+    m = get(db, Material, material_id, "物料", lock=True)
+    if m.merged_into_id:
+        raise invalid("该物料已合并到其他物料，请编辑合并后的物料。")
+    check_version(m, payload.get("expected_version"))
+    fields = _fields(payload, partial=True)
+    before = {k: getattr(m, k) for k in fields}
+    for k, v in fields.items():
+        setattr(m, k, v)
+    if "aliases" in payload:
+        _set_aliases(db, m, payload["aliases"])
+    m.version += 1
+    m.updated_at = now()
+    changed = {k: [before[k], v] for k, v in fields.items() if before[k] != v}
+    if changed:
+        audit(db, "material", m.id, "updated", actor, changes=changed)
+    return m
+
+
+def save_link(db: Session, material_id, payload: dict, actor: str, link_id=None) -> MaterialLink:
+    m = resolve(db, material_id)
+    data = _validate_link(payload)
+    if link_id:
+        link = get(db, MaterialLink, link_id, "购买链接", lock=True)
+        if link.material_id != m.id:
+            raise invalid("链接不属于该物料。")
+        for k, v in data.items():
+            setattr(link, k, v)
+        if "archived" in payload:
+            link.archived_at = now() if payload["archived"] else None
+    else:
+        link = MaterialLink(material_id=m.id, **data)
+        db.add(link)
+    m.updated_at = now()
+    audit(db, "material", m.id, "link_saved", actor, url=data["url"])
+    db.flush()
+    return link
+
+
+def set_archived(db: Session, material_id, archived: bool, actor: str) -> Material:
+    m = get(db, Material, material_id, "物料", lock=True)
+    m.archived_at = now() if archived else None
+    m.version += 1
+    audit(db, "material", m.id, "archived" if archived else "restored", actor)
+    return m
+
+
+def mark_distinct(db: Session, a: UUID, b: UUID, actor: str):
+    a, b = sorted((a, b), key=str)
+    if a != b and not db.get(MaterialDistinctPair, (a, b)):
+        db.add(MaterialDistinctPair(a_id=a, b_id=b, actor=actor))
+
+
+def merge(db: Session, source_id, target_id, actor: str) -> Material:
+    """Fold `source` into `target`: links, aliases, task lines, purchases and photos move over."""
+    source = get(db, Material, source_id, "物料", lock=True)
+    target = resolve(db, target_id)
+    if source.id == target.id:
+        raise invalid("不能合并到自身。")
+    if source.merged_into_id:
+        raise invalid("该物料已经合并过。")
+    db.execute(update(MaterialLink).where(MaterialLink.material_id == source.id).values(material_id=target.id))
+    target_aliases = {a.alias_key for a in db.scalars(select(MaterialAlias).where(MaterialAlias.material_id == target.id))}
+    for alias in [source.name] + [a.alias for a in db.scalars(select(MaterialAlias).where(MaterialAlias.material_id == source.id))]:
+        key = norm(alias)
+        if key not in target_aliases and key != norm(target.name):
+            db.add(MaterialAlias(material_id=target.id, alias=alias, alias_key=key))
+            target_aliases.add(key)
+    db.execute(delete(MaterialAlias).where(MaterialAlias.material_id == source.id))
+    for line in list(db.scalars(select(TaskMaterial).where(TaskMaterial.material_id == source.id))):
+        existing = db.get(TaskMaterial, (line.task_id, target.id))
+        if existing:
+            if existing.unit == line.unit:
+                existing.quantity += line.quantity
+            db.delete(line)
+        else:
+            db.execute(update(TaskMaterial).where(TaskMaterial.task_id == line.task_id,
+                                                  TaskMaterial.material_id == source.id).values(material_id=target.id))
+    for model in (Purchase, PurchaseRequest, StoredFile):
+        db.execute(update(model).where(model.material_id == source.id).values(material_id=target.id))
+    if source.requires_pose is not None and target.requires_pose is None:
+        target.requires_pose = source.requires_pose
+    if not target.manager and source.manager:
+        target.manager = source.manager
+    source.merged_into_id = target.id
+    source.archived_at = now()
+    source.version += 1
+    target.version += 1
+    target.updated_at = now()
+    audit(db, "material", target.id, "merged", actor, source=str(source.id), source_name=source.name)
+    db.flush()
+    return target
+
+
+def suspected_duplicates(db: Session, limit: int = 100) -> list[dict]:
+    """Pairs of active materials with near-identical names that nobody has ruled out yet."""
+    rows = list(db.execute(select(Material.id, Material.name, Material.code).where(
+        Material.merged_into_id.is_(None), Material.archived_at.is_(None))))
+    distinct = {(a, b) for a, b in db.execute(select(MaterialDistinctPair.a_id, MaterialDistinctPair.b_id))}
+    names = [norm(name) for _, name, _ in rows]
+    pairs = []
+    matrix = process.cdist(names, names, scorer=fuzz.ratio, score_cutoff=88, workers=1)
+    for i in range(len(rows)):
+        for j in range(i + 1, len(rows)):
+            score = matrix[i][j]
+            if score:
+                a, b = sorted((rows[i][0], rows[j][0]), key=str)
+                if (a, b) not in distinct:
+                    pairs.append((score, rows[i], rows[j]))
+    pairs.sort(key=lambda x: -x[0])
+    return [{"score": round(float(s)), "a": {"id": str(x[0]), "name": x[1], "code": f"M{x[2]:04d}"},
+             "b": {"id": str(y[0]), "name": y[1], "code": f"M{y[2]:04d}"}} for s, x, y in pairs[:limit]]
+
+
+def drafts(db: Session) -> list[dict]:
+    result = []
+    for d in db.scalars(select(MaterialDraft).where(MaterialDraft.resolved_at.is_(None)).order_by(MaterialDraft.created_at)):
+        ids = [c.get("material_id") for c in d.candidates if c.get("material_id")]
+        known = {str(m.id): m for m in db.scalars(select(Material).where(Material.id.in_(ids)))} if ids else {}
+        result.append({"id": str(d.id), "data": d.data, "note": d.note, "created_at": d.created_at,
+                       "candidates": [{"id": c["material_id"], "reason": c.get("reason", ""),
+                                       "name": known[c["material_id"]].name, "code": code(known[c["material_id"]])}
+                                      for c in d.candidates if c.get("material_id") in known]})
+    return result
+
+
+def resolve_draft(db: Session, draft_id, payload: dict, actor: str) -> dict:
+    draft = get(db, MaterialDraft, draft_id, "待确认物料", lock=True)
+    if draft.resolved_at:
+        raise invalid("该条目已处理。")
+    action = payload.get("action")
+    if action == "use":
+        target = resolve(db, payload.get("material_id"))
+        source = (draft.data or {}).get("source") or {}
+        if source.get("url"):
+            db.add(MaterialLink(material_id=target.id, **_validate_link(source)))
+        draft.resolution = {"action": "use", "material_id": str(target.id)}
+    elif action == "create":
+        m = create(db, payload.get("material") or {}, actor)
+        draft.resolution = {"action": "create", "material_id": str(m.id)}
+    elif action == "dismiss":
+        draft.resolution = {"action": "dismiss"}
+    else:
+        raise invalid("未知操作。")
+    draft.resolved_at = now()
+    audit(db, "material_draft", draft.id, "resolved", actor, **draft.resolution)
+    return draft.resolution
