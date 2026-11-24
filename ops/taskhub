@@ -50,7 +50,7 @@ setup() {
     say "writing $ENV_FILE (edit GLM settings there)"
     umask 077
     cat > "$ENV_FILE" <<EOF
-TASKHUB_DATABASE_URL=postgresql+psycopg://taskhub@/taskhub?host=$HOME_DIR/run&port=$PG_PORT
+TASKHUB_DATABASE_URL="postgresql+psycopg://taskhub@/taskhub?host=$HOME_DIR/run&port=$PG_PORT"
 TASKHUB_FILES_DIR=/mnt/nas/task_server/taskhub-data/files
 TASKHUB_BACKUP_DIR=/mnt/nas/task_server/taskhub-data/backups
 TASKHUB_FRONTEND_DIR=$ROOT/frontend/dist
