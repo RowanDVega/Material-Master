@@ -90,6 +90,10 @@ def get_material(material_id: str, db: Session = Depends(get_db)):
 @router.post("")
 def create_material(payload: dict = Body(...), db: Session = Depends(get_db), actor: str = Depends(get_actor)):
     m = svc.create(db, payload, actor)
+    if isinstance(wanted := payload.get("add_to_list"), dict):  # 注册后加入采购清单 — same transaction
+        from ..services import purchasing
+        purchasing.add_request(db, {"material_id": m.id, "quantity": wanted.get("quantity", 1),
+                                    "unit": wanted.get("unit"), "note": wanted.get("note")}, actor)
     _done(db)
     return svc.detail(db, m.id)
 

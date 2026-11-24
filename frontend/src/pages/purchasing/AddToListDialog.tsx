@@ -61,7 +61,7 @@ export function AddToListDialog({ open, onOpenChange, material }: {
             placeholder="为什么要买、给谁用…" /></Field>
         </div>
       </Dialog>
-      <NewMaterialDialog open={creating !== null} initialName={creating ?? ""}
+      <NewMaterialDialog open={creating !== null} initialName={creating ?? ""} offerList={false}
         onOpenChange={(o) => { if (!o) setCreating(null); }}
         onPicked={(m) => { setChosen(m); setCreating(null); }} />
     </>

@@ -3,9 +3,9 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Sparkles } from "lucide-react";
 import { api, ApiError, errorMessage } from "@/lib/api";
-import { useDebounced, useMeta } from "@/lib/hooks";
+import { useDebounced, useMeta, useStoredState } from "@/lib/hooks";
 import type { MaterialSummary } from "@/lib/types";
-import { Badge, Button, Field, Input, Segmented, Spinner, Textarea } from "@/ui/core";
+import { Badge, Button, Checkbox, cx, Field, Input, Segmented, Spinner, Textarea } from "@/ui/core";
 import { Dialog } from "@/ui/overlay";
 import { ChipGroup } from "@/ui/facets";
 import { CategoryGlyph } from "@/ui/glyphs";
@@ -15,16 +15,21 @@ const EMPTY = { name: "", category: "", structure: "rigid", brand: "", spec: "",
   link: { kind: "online" as "online" | "offline", url: "", shop: "" } };
 
 /** Create a material, steering people to an existing one when it looks like the same item. */
-export function NewMaterialDialog({ open, onOpenChange, initialName = "", onPicked }: {
+export function NewMaterialDialog({ open, onOpenChange, initialName = "", onPicked, offerList = true }: {
   open: boolean; onOpenChange: (o: boolean) => void; initialName?: string;
   onPicked?: (m: MaterialSummary) => void;
+  /** show the "注册后加入采购清单" option (off where the caller already puts it on the list) */
+  offerList?: boolean;
 }) {
   const { data: meta } = useMeta();
+  const [toList, setToList] = useStoredState("newMaterial.addToList", false);
+  const [listQty, setListQty] = useState({ quantity: "1", unit: "件" });
+  const addToList = offerList && toList;
   const [form, setForm] = useState(EMPTY);
   const [aiReason, setAiReason] = useState("");
   const [duplicates, setDuplicates] = useState<MaterialSummary[] | null>(null);
   useEffect(() => {
-    if (open) { setForm({ ...EMPTY, name: initialName }); setAiReason(""); setDuplicates(null); }
+    if (open) { setForm({ ...EMPTY, name: initialName }); setAiReason(""); setDuplicates(null); setListQty({ quantity: "1", unit: "件" }); }
   }, [open, initialName]);
   const name = useDebounced(form.name.trim(), 300);
   const { data: similar, isFetching } = useQuery({
@@ -45,14 +50,19 @@ export function NewMaterialDialog({ open, onOpenChange, initialName = "", onPick
       name: form.name, category: form.category, structure: form.structure, brand: form.brand, spec: form.spec,
       manager: form.manager, notes: form.notes, links: form.link.url || form.link.kind === "offline" && form.link.shop ? [form.link] : [],
       confirm_distinct: confirm, distinct_from: confirm ? (duplicates ?? []).map((d) => d.id) : [],
+      add_to_list: addToList ? { quantity: Number(listQty.quantity), unit: listQty.unit } : undefined,
     }),
-    onSuccess: (m) => { toast.success(`已创建物料 ${m.code}`); onPicked?.(m); onOpenChange(false); },
+    onSuccess: (m) => {
+      toast.success(addToList ? `已创建物料 ${m.code}，并加入采购清单` : `已创建物料 ${m.code}`);
+      onPicked?.(m); onOpenChange(false);
+    },
     onError: (e) => {
       if (e instanceof ApiError && e.code === "possible_duplicate") setDuplicates((e.details.candidates as MaterialSummary[]) ?? []);
       else toast.error(errorMessage(e));
     },
   });
-  const valid = form.name.trim() && form.category && form.structure && (form.link.kind === "offline" || !form.link.url || /^https?:\/\//.test(form.link.url));
+  const valid = form.name.trim() && form.category && form.structure && (form.link.kind === "offline" || !form.link.url || /^https?:\/\//.test(form.link.url))
+    && (!addToList || Number(listQty.quantity) > 0);
   const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }));
 
   return (
@@ -101,6 +111,21 @@ export function NewMaterialDialog({ open, onOpenChange, initialName = "", onPick
             <Field label="管理人"><Input value={form.manager} onChange={(e) => set({ manager: e.target.value })} /></Field>
           </div>
           <Field label="备注"><Textarea value={form.notes} onChange={(e) => set({ notes: e.target.value })} rows={2} /></Field>
+          {offerList && (
+            <div className={cx("flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border px-3 py-2.5 transition-colors",
+              toList ? "border-accent/40 bg-accent-soft/40" : "border-line")}>
+              <Checkbox checked={toList} onChange={setToList}
+                label={<span className="text-[13px] font-medium">注册后加入采购清单</span>} />
+              {toList && (
+                <div className="flex items-center gap-2 text-[13px] text-ink-2">
+                  要买
+                  <Input type="number" min={0.001} step="any" value={listQty.quantity} className="h-8 w-20"
+                    onChange={(e) => setListQty({ ...listQty, quantity: e.target.value })} />
+                  <Input value={listQty.unit} className="h-8 w-14" onChange={(e) => setListQty({ ...listQty, unit: e.target.value })} />
+                </div>
+              )}
+            </div>
+          )}
         </div>
         <aside className="space-y-2">
           <div className="flex items-center justify-between">

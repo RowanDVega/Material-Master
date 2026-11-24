@@ -177,3 +177,17 @@ def test_any_material_can_go_on_the_purchase_list_without_a_task(client, seed):
     assert client.get(f"/api/materials/{mid}").json()["purchase"]["status"] == "covered"
     client.post(f"/api/purchasing/requests/{req['id']}/close")
     assert client.get(f"/api/materials/{mid}").json()["purchase"]["required"] == 0
+
+
+def test_new_material_can_go_straight_onto_the_purchase_list(client, seed):
+    body = {"name": "量杯", "category": "kitchen", "structure": "rigid", "add_to_list": {"quantity": 2, "unit": "个"}}
+    m = client.post("/api/materials", json=body).json()
+    assert m["purchase"]["status"] == "pending" and m["purchase"]["outstanding"] == 2
+    reqs = client.get("/api/purchasing/requests", params={"material_id": m["id"]}).json()
+    assert [(r["quantity"], r["unit"]) for r in reqs] == [(2, "个")]
+    # a bad quantity rolls back the whole registration
+    bad = client.post("/api/materials", json=body | {"name": "漏斗", "add_to_list": {"quantity": 0}})
+    assert bad.status_code == 422
+    assert not [x for x in client.get("/api/materials", params={"q": "漏斗"}).json()["items"]]
+    plain = client.post("/api/materials", json={"name": "滤网", "category": "kitchen", "structure": "rigid"}).json()
+    assert plain["purchase"]["status"] == "none"
