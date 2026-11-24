@@ -429,5 +429,5 @@ def resolve_draft(db: Session, draft_id, payload: dict, actor: str) -> dict:
     else:
         raise invalid("未知操作。")
     draft.resolved_at = now()
-    audit(db, "material_draft", draft.id, "resolved", actor, **draft.resolution)
+    audit(db, "material_draft", draft.id, "resolved", actor, resolution=draft.resolution)
     return draft.resolution

@@ -191,3 +191,31 @@ def test_new_material_can_go_straight_onto_the_purchase_list(client, seed):
     assert not [x for x in client.get("/api/materials", params={"q": "漏斗"}).json()["items"]]
     plain = client.post("/api/materials", json={"name": "滤网", "category": "kitchen", "structure": "rigid"}).json()
     assert plain["purchase"]["status"] == "none"
+
+
+def test_resolve_material_drafts(client, app, seed):
+    from taskhub.models import AuditLog, MaterialDraft
+    with app.state.db.session() as s:
+        ds = [MaterialDraft(data={"name": n, "source": {"kind": "online", "url": "https://shop.example/d"}},
+                            candidates=[{"material_id": seed["m"][0], "reason": "像"}]) for n in ("剪子", "新夹子", "无用")]
+        s.add_all(ds)
+        s.flush()
+        ids = [str(d.id) for d in ds]
+    assert len(client.get("/api/materials/drafts").json()) == 3
+    r = client.post(f"/api/materials/drafts/{ids[0]}", json={"action": "use", "material_id": seed["m"][0]})
+    assert r.status_code == 200 and r.json()["material_id"] == seed["m"][0]
+    assert client.get(f"/api/materials/{seed['m'][0]}").json()["links"][0]["url"] == "https://shop.example/d"
+    r = client.post(f"/api/materials/drafts/{ids[1]}", json={"action": "create", "material": {
+        "name": "新夹子", "category": "tools", "structure": "single_hinge", "confirm_distinct": True}})
+    assert r.status_code == 200 and r.json()["action"] == "create"
+    assert client.post(f"/api/materials/drafts/{ids[2]}", json={"action": "dismiss"}).status_code == 200
+    assert client.post(f"/api/materials/drafts/{ids[2]}", json={"action": "dismiss"}).status_code == 422
+    assert client.get("/api/materials/drafts").json() == []
+    with app.state.db.session() as s:
+        logs = s.query(AuditLog).filter(AuditLog.entity == "material_draft").all()
+        assert {l.data["resolution"]["action"] for l in logs} == {"use", "create", "dismiss"}
+
+
+def test_place_update_audits_changes(client, seed):
+    r = client.patch(f"/api/areas/{seed['a1']}", json={"name": "厨房区"})
+    assert r.status_code == 200

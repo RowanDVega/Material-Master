@@ -111,7 +111,7 @@ def update_area(area_id: UUID, payload: dict = Body(...), db: Session = Depends(
                                                                           Task.archived_at.is_(None))):
             raise invalid("该场景区还有已发布任务，请先撤回发布或移动任务。")
         area.archived_at = datetime.now(timezone.utc) if payload["archived"] else None
-    audit(db, "area", area.id, "updated", actor, **payload)
+    audit(db, "area", area.id, "updated", actor, changes=payload)
     db.commit()
     bus.publish("areas")
     return {"ok": True}
@@ -150,7 +150,7 @@ def update_scene(scene_id: UUID, payload: dict = Body(...), db: Session = Depend
         scene.area_id = get(db, Area, payload["area_id"], "场景区").id
     if "archived" in payload:
         scene.archived_at = datetime.now(timezone.utc) if payload["archived"] else None
-    audit(db, "scene", scene.id, "updated", actor, **payload)
+    audit(db, "scene", scene.id, "updated", actor, changes=payload)
     db.commit()
     bus.publish("areas")
     return {"ok": True}
