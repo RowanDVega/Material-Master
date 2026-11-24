@@ -26,8 +26,13 @@ export interface TaskMaterialLine {
   archived: boolean; unsuitable: boolean; purchase_status: PurchaseStatus;
 }
 
+export interface AiReview {
+  score: number; decision: "approve" | "reject"; comment: string; duplicate_of: string;
+  content_version: number; at: string; stale: boolean;
+}
+
 export interface TaskDetail extends TaskSummary {
-  notes: string; video_path: string;
+  notes: string; video_path: string; ai_review: AiReview | null;
   steps: { text_zh: string; text_en: string; member_id?: string; member_code?: string }[];
   materials: TaskMaterialLine[];
   members: TaskSummary[];

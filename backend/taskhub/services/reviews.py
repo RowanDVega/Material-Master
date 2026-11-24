@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..errors import AppError, conflict, invalid
 from ..models import Account, Material, Review, Task
+from . import ai_review
 from . import tasks as reads
 from .common import audit, clean, get, task_event
 
@@ -64,6 +65,7 @@ def serialize(db: Session, review: Review, account: Account | None = None, full:
         result["pose_current"] = {mid: current[mid].requires_pose for mid in material_ids if mid in current}
         result["pose_choices"] = review.pose_choices
         result["history"] = review.history
+        result["ai_review"] = ai_review.view(task)
     return result
 
 

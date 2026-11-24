@@ -177,3 +177,17 @@ def test_v1_compat_and_claims(client, reviewer, app, seed):
 def test_cross_origin_write_rejected(client, seed):
     r = client.post("/api/tasks", json=task_payload(seed), headers={"Origin": "http://evil.example"})
     assert r.status_code == 403
+
+
+def test_ai_prereview_is_advisory(client, seed):
+    t = client.post("/api/tasks", json=task_payload(seed)).json()
+    detail = client.get(f"/api/tasks/{t['id']}").json()
+    # submitted → pre-reviewed in the background, status untouched
+    assert detail["status"] == "in_review"
+    assert detail["ai_review"]["score"] == 4 and detail["ai_review"]["stale"] is False
+    # editing the content marks the stored pre-review stale until it is re-run
+    client.put(f"/api/tasks/{t['id']}", json=task_payload(seed, action="save", name="切菜改", expected_version=detail["version"]))
+    assert client.get(f"/api/tasks/{t['id']}").json()["ai_review"]["stale"] is True
+    r = client.post(f"/api/tasks/{t['id']}/ai-review")
+    assert r.status_code == 200 and r.json()["stale"] is False
+    assert client.get(f"/api/tasks/{t['id']}").json()["status"] == "draft"

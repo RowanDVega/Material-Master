@@ -1,12 +1,13 @@
 """Tasks: list/detail, edit, submit, publish, combos, collection claims, verdict changes."""
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, Query, Request
 from sqlalchemy.orm import Session
 
 from ..deps import get_actor, get_db, require_reviewer
 from ..events import bus
 from ..models import Account
+from ..services import ai_review
 from ..services import task_writes as writes
 from ..services import tasks as reads
 
@@ -50,20 +51,37 @@ def task_history(task_id: str, db: Session = Depends(get_db)):
     return reads.history(db, task_id)
 
 
+def _prereview_later(request: Request, background: BackgroundTasks, task):
+    """A freshly submitted task gets an advisory AI pre-review once the response is sent."""
+    if task.status == "in_review" and task.kind == "single" and request.app.state.ai.enabled \
+            and (not task.ai_review or task.ai_review.get("content_version") != task.content_version):
+        background.add_task(ai_review.run_in_background, request.app, task.id)
+
+
 @router.post("")
-def create_task(request: Request, payload: dict = Body(...), db: Session = Depends(get_db),
+def create_task(request: Request, background: BackgroundTasks, payload: dict = Body(...), db: Session = Depends(get_db),
                 actor: str = Depends(get_actor)):
     task = writes.save(db, request.app.state.ai, payload, actor)
     _done(db, "reviews")
+    _prereview_later(request, background, task)
     return reads.detail(db, task.id)
 
 
 @router.put("/{task_id}")
-def update_task(task_id: UUID, request: Request, payload: dict = Body(...), db: Session = Depends(get_db),
-                actor: str = Depends(get_actor)):
+def update_task(task_id: UUID, request: Request, background: BackgroundTasks, payload: dict = Body(...),
+                db: Session = Depends(get_db), actor: str = Depends(get_actor)):
     task = writes.save(db, request.app.state.ai, payload, actor, task_id)
     _done(db, "reviews", "purchasing")
+    _prereview_later(request, background, task)
     return reads.detail(db, task.id)
+
+
+@router.post("/{task_id}/ai-review")
+def run_ai_review(task_id: UUID, request: Request, db: Session = Depends(get_db)):
+    """Run (or re-run) the advisory pre-review now. It never changes the task's status."""
+    result = ai_review.run(db, request.app.state.ai, task_id)
+    _done(db, "reviews")
+    return result
 
 
 @router.post("/{task_id}/withdraw")

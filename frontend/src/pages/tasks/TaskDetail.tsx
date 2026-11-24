@@ -7,6 +7,7 @@ import { Archive, ArchiveRestore, ArrowLeft, Boxes, CheckCircle2, Copy, Film, Mo
 import { api, errorMessage } from "@/lib/api";
 import { dateTimeText, qty, relativeTime } from "@/lib/format";
 import { useAccount, useMeta, usePlaceIcons } from "@/lib/hooks";
+import { AiReviewPanel } from "@/ui/AiReview";
 import { CategoryGlyph, PlaceGlyph } from "@/ui/glyphs";
 import type { TaskDetail } from "@/lib/types";
 import { Badge, Button, Card, cx, Empty, IconButton, SectionTitle, Skeleton, Stars, Tip } from "@/ui/core";
@@ -220,6 +221,7 @@ export function TaskDetailPage() {
         </div>
 
         <aside className="space-y-4">
+          {task.kind === "single" && <AiReviewPanel taskId={task.id} value={task.ai_review} />}
           <Card className="divide-y divide-line text-[13px]">
             <Info label="场景"><span className="inline-flex items-center gap-2"><PlaceGlyph icon={placeIcon(task.scene?.id ?? task.area?.id)} size="sm" /><span>{task.area?.name}{task.scene && <span className="text-ink-3"> / {task.scene.name}</span>}</span></span></Info>
             <Info label="提交者">{task.submitter || "—"}</Info>

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from ..enums import TASK_STATUSES
 from ..models import Area, Material, Review, Scene, StoredFile, Task, TaskEvent, TaskMaterial, TaskStep
-from . import coverage
+from . import ai_review, coverage
 from .common import get, like, num
 
 
@@ -162,6 +162,7 @@ def detail(db: Session, task_id) -> dict:
         members=[summary(m, ctx) for m in ctx.members.get(task.id, [])] if task.kind == "combo" else [],
         video=_video(db, task),
         request_id=str(task.request_id) if task.request_id else None,
+        ai_review=ai_review.view(task),
     )
     return result
 

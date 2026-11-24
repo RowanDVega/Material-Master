@@ -191,6 +191,8 @@ class Task(Base):
     archived_at: Mapped[datetime | None] = mapped_column(Timestamp)
     version: Mapped[int] = mapped_column(Integer, default=1)
     content_version: Mapped[int] = mapped_column(Integer, default=1)
+    # Advisory model pre-review ({score, decision, comment, duplicate_of, content_version, at}); never changes status.
+    ai_review: Mapped[dict | None] = mapped_column(JSONB)
 
 
 class TaskStep(Base):

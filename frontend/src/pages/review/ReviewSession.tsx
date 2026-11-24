@@ -11,6 +11,8 @@ import { Badge, Button, cx, Empty, Kbd, Spinner, Stars, Textarea } from "@/ui/co
 import { useConfirm } from "@/ui/overlay";
 import { PurchaseBadge } from "@/ui/status";
 import type { ReviewItem } from "./ReviewQueue";
+import { AiReviewPanel } from "@/ui/AiReview";
+import type { AiReview } from "@/lib/types";
 
 interface ReviewFull extends ReviewItem {
   snapshot: { code: string; name_zh: string; name_en: string; notes: string; submitter: string;
@@ -18,6 +20,7 @@ interface ReviewFull extends ReviewItem {
     steps: { text_zh: string; text_en: string; member_code?: string }[]; materials: TaskMaterialLine[];
     members: { id: string; code: string; name_zh: string }[] };
   pose_current: Record<string, boolean | null>;
+  ai_review: AiReview | null;
 }
 
 function useCountdown(until: string | undefined) {
@@ -190,6 +193,10 @@ export function ReviewSessionPage() {
             </div>
           </section>
           <aside className="scroll-thin min-h-0 overflow-y-auto border-l border-line bg-[#f8f6ef] px-5 py-6">
+            {review.kind === "single" && (
+              <AiReviewPanel key={review.id} taskId={review.task_id} value={review.ai_review} className="mb-5 bg-surface"
+                onUse={(r) => { setScore(r.score); setComment(r.comment); commentRef.current?.focus(); }} />
+            )}
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-[13px] font-semibold text-ink-2">物料 · 是否需要估计 pose</h2>
               <span className="text-[12px] text-ink-3">{snap.materials.filter((m) => poses[m.material_id] === undefined).length

@@ -31,6 +31,9 @@ class FakeAI:
     def suggest_area(self, name, description, areas):
         return {"area_id": areas[0]["id"], "reason": "fake"}
 
+    def review_task(self, payload):
+        return {"score": 4, "decision": "approve", "comment": "fake 预审", "duplicate_of": ""}
+
     def compare_materials(self, material, candidates):
         return []
 

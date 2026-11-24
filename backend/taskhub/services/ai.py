@@ -14,6 +14,16 @@ from ..errors import AppError
 
 log = logging.getLogger(__name__)
 
+REVIEW_RULES = (
+    "你是桌面手物交互数据采集平台的任务审核员。按平台既有审核标准给任务打分并给出建议。"
+    "通过标准：有真实明确的场景用途；包含工具或机构的使用并产生状态变化（装配、锁扣、调节、封口、测量等），而不只是拿起放下；"
+    "步骤连贯、最后有可验证的完成状态；主要交互对象是可估计pose的刚体（柔性物、细小散件、耗材只能作辅助）；物料常见、价格合理、可落实；"
+    "与已有任务不重复。驳回情形：纯拿放/摆放/分拣装篮；真实易变质食物；以豆粒硬币等细小散件为核心；香烟；物料昂贵或不典型；"
+    "装进去又原样取出等撤回式流程；断电设备无法产出所述结果；无印泥的干式压印；与已有任务核心动作重复；意义不明。"
+    "评分1-5：5=完整工具使用且主要对象可追踪，4=合理但pose或交互有局限，3=可用但交互偏弱或主要对象柔性，2及以下=应驳回。"
+    "请严格把关，不要因为步骤写得完整就默认通过。"
+    "comment 用一两句审核员口吻的中文写理由，指出pose可追踪性和主要风险；若与 existing_tasks 中某个任务重复，在 duplicate_of 写出其编号。")
+
 
 class AI:
     def __init__(self, settings: Settings, transport: httpx.BaseTransport | None = None):
@@ -95,6 +105,27 @@ class AI:
         if outcome == "unsupported":
             return {"category": None, "reason": reason or "不支持活体生物，请使用仿真道具。"}
         return {"category": None, "reason": reason or "信息不足，请补充具体名称或规格。"}
+
+    def review_task(self, payload: dict) -> dict:
+        """Advisory pre-review of one task against the platform's review standards. Never decides anything."""
+        parameters = {
+            "type": "object", "required": ["score", "decision", "comment"],
+            "properties": {
+                "score": {"type": "integer", "minimum": 1, "maximum": 5},
+                "decision": {"type": "string", "enum": ["approve", "reject"]},
+                "duplicate_of": {"type": "string"},
+                "comment": {"type": "string"},
+            },
+        }
+        result = self._call("review_task", parameters, REVIEW_RULES, payload)
+        try:
+            score = int(result.get("score"))
+        except (TypeError, ValueError):
+            score = 0
+        if not 1 <= score <= 5 or result.get("decision") not in ("approve", "reject"):
+            raise AppError("ai_failed", "AI 预审结果无效，请重试。", 503)
+        return {"score": score, "decision": result["decision"], "comment": str(result.get("comment", ""))[:2000],
+                "duplicate_of": str(result.get("duplicate_of") or "")[:100]}
 
     def suggest_area(self, name: str, description: str, areas: list[dict]) -> dict:
         parameters = {
