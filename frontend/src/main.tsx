@@ -14,13 +14,18 @@ import { TaskEditorPage } from "./pages/tasks/TaskEditor";
 import { ComboEditorPage } from "./pages/tasks/ComboEditor";
 import { ReviewQueuePage } from "./pages/review/ReviewQueue";
 import { ReviewSessionPage } from "./pages/review/ReviewSession";
+import { AreaDetailPage, AreasPage } from "./pages/areas/Areas";
+import { MaterialsPage } from "./pages/materials/Materials";
+import { MaterialDetailPage } from "./pages/materials/MaterialDetail";
+import { MaterialInboxPage } from "./pages/materials/MaterialInbox";
+import { PurchasingPage } from "./pages/purchasing/Purchasing";
 
 const client = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 10_000 } },
   mutationCache: new MutationCache({ onSuccess: () => undefined }),
 });
 
-const Placeholder = ({ title }: { title: string }) => <div className="p-10 text-ink-3">{title}（建设中）</div>;
+const Placeholder = ({ title }: { title: string }) => <div className="p-10 text-ink-3">{title}</div>;
 
 const router = createBrowserRouter([
   {
@@ -33,11 +38,15 @@ const router = createBrowserRouter([
       { path: "/tasks/:taskId", element: <TaskDetailPage /> },
       { path: "/tasks/:taskId/edit", element: <TaskEditorPage /> },
       { path: "/tasks/:taskId/combo", element: <ComboEditorPage /> },
-      { path: "/areas/*", element: <Placeholder title="场景" /> },
+      { path: "/areas", element: <AreasPage /> },
+      { path: "/areas/:areaId", element: <AreaDetailPage /> },
       { path: "/review", element: <ReviewQueuePage /> },
       { path: "/review/session", element: <ReviewSessionPage /> },
-      { path: "/materials/*", element: <Placeholder title="物料" /> },
-      { path: "/purchasing", element: <Placeholder title="采购" /> },
+      { path: "/materials", element: <MaterialsPage /> },
+      { path: "/materials/inbox", element: <MaterialInboxPage /> },
+      { path: "/materials/:materialId", element: <MaterialDetailPage /> },
+      { path: "/purchasing", element: <PurchasingPage /> },
+      { path: "*", element: <Placeholder title="页面不存在" /> },
     ],
   },
 ]);
