@@ -219,3 +219,18 @@ def test_resolve_material_drafts(client, app, seed):
 def test_place_update_audits_changes(client, seed):
     r = client.patch(f"/api/areas/{seed['a1']}", json={"name": "厨房区"})
     assert r.status_code == 200
+
+
+def test_draft_category_suggested_once_and_stored(client, app):
+    from taskhub.models import MaterialDraft
+    with app.state.db.session() as s:
+        d = MaterialDraft(data={"name": "钢直尺"}, candidates=[])
+        s.add(d)
+        s.flush()
+        did = str(d.id)
+    assert client.get("/api/materials/drafts").json()[0]["suggestion"] is None
+    r = client.post(f"/api/materials/drafts/{did}/suggest")
+    assert r.status_code == 200 and r.json() == {"category": "tools", "reason": "fake"}
+    app.state.ai.classify_material = lambda *a, **k: (_ for _ in ()).throw(AssertionError("asked twice"))
+    assert client.post(f"/api/materials/drafts/{did}/suggest").json()["category"] == "tools"
+    assert client.get("/api/materials/drafts").json()[0]["suggestion"]["category"] == "tools"

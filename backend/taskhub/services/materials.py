@@ -404,10 +404,25 @@ def drafts(db: Session) -> list[dict]:
         ids = [c.get("material_id") for c in d.candidates if c.get("material_id")]
         known = {str(m.id): m for m in db.scalars(select(Material).where(Material.id.in_(ids)))} if ids else {}
         result.append({"id": str(d.id), "data": d.data, "note": d.note, "created_at": d.created_at,
+                       "suggestion": (d.data or {}).get("suggestion"),
                        "candidates": [{"id": c["material_id"], "reason": c.get("reason", ""),
                                        "name": known[c["material_id"]].name, "code": code(known[c["material_id"]])}
                                       for c in d.candidates if c.get("material_id") in known]})
     return result
+
+
+def suggest_draft_category(db: Session, ai, draft_id) -> dict:
+    """Ask the model for a category once and keep the answer on the draft, so nobody has to pick it by hand."""
+    draft = get(db, MaterialDraft, draft_id, "待确认物料", lock=True)
+    data = dict(draft.data or {})
+    if data.get("suggestion"):
+        return data["suggestion"]
+    suggestion = ai.classify_material(data.get("name", ""), data.get("specification", ""), data.get("brand", ""),
+                                      data.get("notes", ""))
+    data["suggestion"] = {"category": suggestion.get("category"), "reason": suggestion.get("reason", "")}
+    draft.data = data  # reassign so the JSONB change is persisted
+    db.flush()
+    return data["suggestion"]
 
 
 def resolve_draft(db: Session, draft_id, payload: dict, actor: str) -> dict:

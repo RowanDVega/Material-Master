@@ -49,6 +49,13 @@ def drafts(db: Session = Depends(get_db)):
     return svc.drafts(db)
 
 
+@router.post("/drafts/{draft_id}/suggest")
+def suggest_draft(draft_id: str, request: Request, db: Session = Depends(get_db)):
+    result = svc.suggest_draft_category(db, request.app.state.ai, draft_id)
+    _done(db)
+    return result
+
+
 @router.post("/drafts/{draft_id}")
 def resolve_draft(draft_id: str, payload: dict = Body(...), db: Session = Depends(get_db),
                   actor: str = Depends(get_actor)):

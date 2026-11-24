@@ -96,9 +96,9 @@ export function DashboardPage() {
           <section className="space-y-3">
             <SectionTitle>需要处理</SectionTitle>
             <Card className="divide-y divide-line">
-              <TodoRow icon={<Inbox className="size-4" />} label="待确认的新物料" value={data?.material_drafts}
+              <TodoRow icon={<Inbox className="size-4" />} label="新提交待确认的物料" value={data?.material_drafts}
                 hint="提交时疑似与已有物料重复" onClick={() => navigate("/materials/inbox")} />
-              <TodoRow icon={<Copy className="size-4" />} label="疑似重复物料" value={dupes?.length}
+              <TodoRow icon={<Copy className="size-4" />} label="已登记·疑似重复" value={dupes?.length}
                 hint="名称高度相似，尚未人工确认" onClick={() => navigate("/materials/inbox?tab=duplicates")} />
               <TodoRow icon={<PackageSearch className="size-4" />} label="物料未齐的已发布任务" value={data?.collection.blocked}
                 hint="发布后需物料备齐才能领取" onClick={() => navigate("/tasks?status=published&collection=blocked")} />
