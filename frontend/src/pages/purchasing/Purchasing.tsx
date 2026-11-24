@@ -51,7 +51,7 @@ export function PurchasingPage() {
           <Button icon={<Upload className="size-4" />} onClick={() => setImportOpen(true)}>上传采购表</Button>
           <Button variant="primary" icon={<Download className="size-4" />} onClick={() => setExportOpen(true)}>导出采购表</Button>
         </>}>
-        <div className="scroll-thin -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1">
+        <div className="flex flex-wrap gap-1.5">
           <AreaChip active={!area} onClick={() => set({ area: null })} label="全部场景区" count={areas?.reduce((s, a) => s + a.pending + a.partial, 0)} />
           {areas?.map((a) => <AreaChip key={a.id} active={a.id === area} onClick={() => set({ area: a.id })} label={a.name} icon={placeIcon(a.id)} count={a.pending + a.partial} />)}
         </div>
@@ -132,7 +132,7 @@ export function PurchasingPage() {
 
 function AreaChip({ active, label, count, onClick, icon }: { active: boolean; label: string; count?: number; onClick: () => void; icon?: string }) {
   return (
-    <button onClick={onClick} className={cx("flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[13px] transition-colors",
+    <button onClick={onClick} className={cx("flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[13px] transition-colors",
       active ? "border-accent/40 bg-accent-soft text-accent-ink" : "border-line bg-surface text-ink-2 hover:border-line-strong")}>
       {icon !== undefined && <PlaceGlyph icon={icon} size="xs" className="-ml-1" />}{label}{count !== undefined && <span className={cx("num rounded-full px-1.5 text-[11px] font-semibold", count ? "bg-amber-100 text-amber-800" : "text-ink-3")}>{count}</span>}
     </button>
