@@ -157,3 +157,23 @@ def test_places_get_icons_guessed_and_editable(client):
     found = next(a for a in client.get("/api/areas").json() if a["id"] == area["id"])
     assert found["scenes"][0]["icon"] == "restaurant"
     assert "hotpot" in client.get("/api/meta").json()["place_icons"]
+
+
+def test_any_material_can_go_on_the_purchase_list_without_a_task(client, seed):
+    mid = seed["m"][3]  # no task uses it
+    assert client.get(f"/api/materials/{mid}").json()["purchase"]["status"] == "none"
+    req = client.post("/api/purchasing/requests", json={"material_id": mid, "quantity": 3, "note": "实验室备用"}).json()
+    listed = {m["id"]: m for m in client.get("/api/purchasing/overview").json()["items"]}
+    assert listed[mid]["purchase"]["outstanding"] == 3 and listed[mid]["task_count"] == 0 and listed[mid]["extra"] == 3
+
+    r = client.post("/api/purchasing/workbook/export", json={"area_ids": [seed["a1"]]})
+    assert r.status_code == 200, r.text
+    book = load_workbook(io.BytesIO(r.content))
+    assert "单独加入" in book.sheetnames
+    row = next(book["单独加入"].iter_rows(min_row=2, values_only=True))
+    assert row[1] == "抹布" and row[5] == 3
+
+    client.post("/api/purchasing/purchases", json={"material_id": mid, "quantity": 3, "purchased_on": "2026-11-20"})
+    assert client.get(f"/api/materials/{mid}").json()["purchase"]["status"] == "covered"
+    client.post(f"/api/purchasing/requests/{req['id']}/close")
+    assert client.get(f"/api/materials/{mid}").json()["purchase"]["required"] == 0

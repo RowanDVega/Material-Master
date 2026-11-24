@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Archive, ArchiveRestore, ArrowLeft, Ban, ExternalLink, GitMerge, ImagePlus, Link2, MoreHorizontal, Pencil, Plus,
-  Recycle, ShoppingCart, Trash2 } from "lucide-react";
+  ListPlus, Recycle, ShoppingCart, Trash2 } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { dateText, qty } from "@/lib/format";
 import { useMeta } from "@/lib/hooks";
@@ -14,6 +14,7 @@ import { Badge, Button, Card, cx, Empty, Field, Input, Segmented, SectionTitle, 
 import { Dialog, Drawer, Menu, useConfirm } from "@/ui/overlay";
 import { PoseBadge, PurchaseBadge, TaskStatusBadge } from "@/ui/status";
 import { RecordPurchaseDialog, type PurchaseTarget } from "../purchasing/RecordPurchaseDialog";
+import { AddToListDialog } from "../purchasing/AddToListDialog";
 
 interface LinkRow { id: string; kind: "online" | "offline"; url: string; shop: string; spec: string; notes: string; archived: boolean }
 interface MaterialFull extends MaterialSummary {
@@ -38,6 +39,11 @@ export function MaterialDetailPage() {
   const [editing, setEditing] = useState(false);
   const [linkEdit, setLinkEdit] = useState<LinkRow | "new" | null>(null);
   const [buy, setBuy] = useState<PurchaseTarget | null>(null);
+  const [addToList, setAddToList] = useState(false);
+  const { data: requests } = useQuery({ queryKey: ["purchasing", "requests", m?.id], enabled: !!m,
+    queryFn: () => api.get<{ id: string; quantity: number; unit: string; note: string; actor: string; created_at: string; closed: boolean }[]>(
+      "/api/purchasing/requests", { material_id: m!.id }) });
+  const openRequests = requests?.filter((r) => !r.closed) ?? [];
   const [merging, setMerging] = useState(false);
   const photoInput = useRef<HTMLInputElement>(null);
 
@@ -83,6 +89,7 @@ export function MaterialDetailPage() {
           </div>
           <div className="flex items-center gap-2">
             <Button icon={<Pencil className="size-4" />} onClick={() => setEditing(true)}>编辑</Button>
+            <Button icon={<ListPlus className="size-4" />} onClick={() => setAddToList(true)}>加入采购清单</Button>
             <Button variant="primary" icon={<ShoppingCart className="size-4" />}
               onClick={() => setBuy({ id: m.id, name: m.name, code: m.code, outstanding: m.purchase.outstanding })}>记录采购</Button>
             <Menu trigger={<Button variant="ghost" className="w-9 px-0" aria-label="更多"><MoreHorizontal className="size-4" /></Button>} items={[
@@ -217,7 +224,20 @@ export function MaterialDetailPage() {
                 <div key={l} className="rounded-lg bg-[#f8f6ef] py-2"><div className="num text-[18px] font-semibold">{qty(n)}</div><div className="text-[11.5px] text-ink-3">{l}</div></div>
               ))}
             </div>
-            <p className="text-[11.5px] leading-relaxed text-ink-3">需要量 = 各场景区内已发布任务用量之和，取最大的区（物料在各区间共用）+ 手工补购。</p>
+            {openRequests.length > 0 && (
+              <div className="space-y-1 border-t border-line pt-3">
+                <div className="text-[12px] font-medium text-ink-2">单独加入的数量</div>
+                {openRequests.map((r) => (
+                  <div key={r.id} className="flex items-center gap-2 text-[12.5px]">
+                    <span className="num font-medium">{qty(r.quantity)}</span><span className="text-ink-3">{r.unit}</span>
+                    <span className="min-w-0 flex-1 truncate text-ink-3">{r.note || (r.actor ? `${r.actor} 加入` : "")}</span>
+                    <button type="button" className="text-[12px] text-ink-3 hover:text-rose-700"
+                      onClick={() => mutate.mutate(() => api.post(`/api/purchasing/requests/${r.id}/close`, {}))}>移除</button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <p className="text-[11.5px] leading-relaxed text-ink-3">需要量 = 已发布任务的用量（同区相加、各区取最大）+ 单独加入的数量。没有任务的物料也可以直接加入采购清单。</p>
           </Card>
           <Card className="divide-y divide-line text-[13px]">
             <Row label="管理人">{m.manager || "—"}</Row>
@@ -244,6 +264,7 @@ export function MaterialDetailPage() {
       <LinkDialog material={m} link={linkEdit} onClose={() => setLinkEdit(null)} />
       <MergeDialog material={merging ? m : null} onClose={() => setMerging(false)} />
       <RecordPurchaseDialog target={buy} onOpenChange={(o) => !o && setBuy(null)} />
+      <AddToListDialog open={addToList} onOpenChange={setAddToList} material={m} />
     </div>
   );
 }

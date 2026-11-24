@@ -1,8 +1,9 @@
 """Excel purchase workbook: export what to buy, then import what was bought (with photos).
 
 Round trip:
-  export  → one sheet per selected area (materials only that area needs) + “共享物料” for materials
-            several selected areas need. Fill-in columns: 状态 / 实物照片 / 采购日期 / 实际数量 / 备注.
+  export  → one sheet per selected area (materials only that area needs), “共享物料” for materials
+            several selected areas need, and “单独加入” for materials put on the list by hand with no
+            task needing them. Fill-in columns: 状态 / 实物照片 / 采购日期 / 实际数量 / 备注.
             A hidden “_meta” sheet maps row keys to material, unit, quantity and area.
   preview → parse and validate every row; nothing is written. Returns a hash of the parsed result.
   import  → re-parse, require the same hash and no errors, then write in one transaction.
@@ -43,6 +44,7 @@ from .common import num
 FORMAT = "taskhub-purchase-v1"
 META = "_meta"
 SHARED = "共享物料"
+MANUAL = "单独加入"  # materials put on the list by hand, with no published task needing them
 HEADERS = ["编号", "物料", "分类", "规格", "购买链接", "待购数量", "单位", "状态", "实物照片", "采购日期", "实际数量", "备注", "_key"]
 COL_STATUS, COL_PHOTO, COL_DATE, COL_QTY, COL_NOTE, COL_KEY = 8, 9, 10, 11, 12, 13  # 1-based
 STATUSES = {"已采购": "purchase", "不适用": "unsuitable", "复用已有": "reuse"}
@@ -74,16 +76,19 @@ def export(db: Session, area_ids: list[UUID]) -> tuple[bytes, str]:
         raise bad("所选场景区不存在。")
     selected = [a for a in sorted(areas.values(), key=lambda a: (a.position, a.name))]
     cov = coverage.compute(db)
-    per_sheet: dict[UUID | None, list[tuple[coverage.Coverage, Decimal]]] = {a.id: [] for a in selected}
+    per_sheet: dict[UUID | str | None, list[tuple[coverage.Coverage, Decimal]]] = {a.id: [] for a in selected}
     per_sheet[None] = []
+    per_sheet[MANUAL] = []
     for c in cov.values():
         if c.outstanding <= 0 or c.unsuitable:
             continue
         used = [a for a in c.by_area if a in areas]
         if len(used) == 1:
-            per_sheet[used[0]].append((c, min(c.outstanding, c.by_area[used[0]])))
+            per_sheet[used[0]].append((c, min(c.outstanding, c.by_area[used[0]] + c.extra)))
         elif len(used) > 1:
             per_sheet[None].append((c, c.outstanding))
+        elif not c.by_area:  # no task needs it anywhere: it is on the list only because someone added it
+            per_sheet[MANUAL].append((c, c.outstanding))
     mids = {c.material_id for rows in per_sheet.values() for c, _ in rows}
     materials = {m.id: m for m in db.scalars(select(Material).where(Material.id.in_(mids)))} if mids else {}
     links: dict[UUID, MaterialLink] = {}
@@ -99,7 +104,8 @@ def export(db: Session, area_ids: list[UUID]) -> tuple[bytes, str]:
     header_fill = PatternFill("solid", fgColor="C96442")
     fill_in = PatternFill("solid", fgColor="F3FAF8")
     thin = Side(style="thin", color="E6E3DC")
-    sheets = [(a.name, a.id) for a in selected] + ([(SHARED, None)] if per_sheet[None] else [])
+    sheets = ([(a.name, a.id) for a in selected] + ([(SHARED, None)] if per_sheet[None] else [])
+              + ([(MANUAL, MANUAL)] if per_sheet[MANUAL] else []))
     n = 0
     for title, area_id in sheets:
         ws = book.create_sheet(_sheet_title(title))
@@ -135,7 +141,8 @@ def export(db: Session, area_ids: list[UUID]) -> tuple[bytes, str]:
                     cell.fill = fill_in
             dv.add(ws.cell(r, COL_STATUS))
             meta_rows[key] = {"material_id": str(m.id), "unit": c.unit, "outstanding": str(quantity),
-                              "area_id": str(area_id) if area_id else None, "sheet": ws.title, "row": r}
+                              "area_id": str(area_id) if area_id and area_id != MANUAL else None,
+                              "sheet": ws.title, "row": r}
     if not n:
         raise bad("所选场景区没有待采购物料。")
     meta = book.create_sheet(META)

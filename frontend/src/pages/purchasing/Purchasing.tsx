@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Download, ExternalLink, FileSpreadsheet, Package, Search, ShoppingCart, Upload } from "lucide-react";
+import { Download, ExternalLink, FileSpreadsheet, Package, Plus, Search, ShoppingCart, Upload } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { dateText, qty } from "@/lib/format";
 import { useDebounced, usePlaceIcons } from "@/lib/hooks";
@@ -13,6 +13,7 @@ import { Dialog } from "@/ui/overlay";
 import { PurchaseBadge } from "@/ui/status";
 import { PlaceGlyph } from "@/ui/glyphs";
 import { RecordPurchaseDialog, type PurchaseTarget } from "./RecordPurchaseDialog";
+import { AddToListDialog } from "./AddToListDialog";
 
 interface AreaRow { id: string; name: string; materials: number; pending: number; partial: number; covered: number; unsuitable: number }
 interface Item extends MaterialSummary { link: string | null; link_spec: string; photo: string | null; unit: string; task_count: number;
@@ -29,6 +30,7 @@ export function PurchasingPage() {
   const [buy, setBuy] = useState<PurchaseTarget | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
   const set = (patch: Record<string, string | null>) => {
     const next = new URLSearchParams(params);
     for (const [k, v] of Object.entries(patch)) v ? next.set(k, v) : next.delete(k);
@@ -48,6 +50,7 @@ export function PurchasingPage() {
     <>
       <PageHeader title="采购" subtitle="根据已发布的任务自动算出要买什么：同一区的用量相加，各区共用物料，按用量最多的区备货。"
         actions={<>
+          <Button icon={<Plus className="size-4" />} onClick={() => setAddOpen(true)}>加入物料</Button>
           <Button icon={<Upload className="size-4" />} onClick={() => setImportOpen(true)}>上传采购表</Button>
           <Button variant="primary" icon={<Download className="size-4" />} onClick={() => setExportOpen(true)}>导出采购表</Button>
         </>}>
@@ -101,8 +104,9 @@ export function PurchasingPage() {
                     <td className={cx("num text-right text-[13.5px] font-semibold", m.purchase.outstanding > 0 ? "text-amber-700" : "text-ink-3")}>{qty(m.purchase.outstanding)}</td>
                     <td className="pl-5"><PurchaseBadge status={m.purchase.status} /></td>
                     <td className="text-[12px] text-ink-3">
-                      <Tip text={<div>{m.areas.map((a) => <div key={a.id}>{a.name}：{qty(a.required)}</div>)}{m.extra ? <div>手工补购：{qty(m.extra)}</div> : null}</div>}>
-                        <span>{m.task_count} 个任务 · {m.areas.length} 个区</span>
+                      <Tip text={<div>{m.areas.map((a) => <div key={a.id}>{a.name}：{qty(a.required)}</div>)}{m.extra ? <div>单独加入：{qty(m.extra)}</div> : null}</div>}>
+                        <span>{m.task_count ? `${m.task_count} 个任务 · ${m.areas.length} 个区` : ""}
+                          {m.extra ? <span className={m.task_count ? "ml-1" : ""}>{m.task_count ? "+ " : ""}单独加入 <span className="num">{qty(m.extra)}</span></span> : null}</span>
                       </Tip>
                     </td>
                     <td className="pr-4 text-right">
@@ -126,6 +130,7 @@ export function PurchasingPage() {
       <RecordPurchaseDialog target={buy} onOpenChange={(o) => !o && setBuy(null)} />
       <ExportDialog open={exportOpen} onOpenChange={setExportOpen} areas={areas ?? []} initial={area} />
       <ImportDialog open={importOpen} onOpenChange={setImportOpen} />
+      <AddToListDialog open={addOpen} onOpenChange={setAddOpen} />
     </>
   );
 }
