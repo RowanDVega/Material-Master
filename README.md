@@ -1,6 +1,17 @@
 # taskhub · 任务与物料工作台
 
-这是对 `/mnt/nas/task_server` 下旧系统的重写，替代旧版 Flask 上传审核服务（`app.py`）和 `material-graph`（8750 端口）。日常工作覆盖场景设计、任务、审核、发布、物料、采购和采集领取。
+这是对 `/mnt/nas/task_server` 下旧系统的重写，替代旧版 Flask 上传审核服务（`app.py`）和 `material-graph`。日常工作覆盖场景设计、任务、审核、发布、物料、采购和采集领取。
+
+**2026-11-24 起正式上线，地址 http://192.168.50.97:8750**（沿用旧系统端口）。旧的 `material-graph-api` / `material-graph-worker` 服务已停用（disable），代码和数据库原样保留；切换前的最终备份在 `/mnt/nas/task_server/taskhub-data/backups/material-graph-final-*.dump`。
+
+回退办法（仅在新系统出问题时）：
+
+```bash
+systemctl --user stop taskhub
+systemctl --user enable --now material-graph-api material-graph-worker
+```
+
+注意：回退后，切换之后在新系统里录入的数据不会出现在旧系统中。8765 采集后台通过 `/api/v1/*` 兼容接口读取任务和物料，它的写请求带 `Origin: http://192.168.50.97:8750`，已加入 `TASKHUB_ALLOWED_ORIGINS`。
 
 - **前端**：React 19、TypeScript、Tailwind CSS 4、Radix UI。没有使用现成的组件库主题，设计规范统一写在 `frontend/src/index.css` 和 `frontend/src/ui/`。
 - **后端**：FastAPI、SQLAlchemy 2、PostgreSQL 17、Alembic。只有一个进程，不需要 worker。
