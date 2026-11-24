@@ -71,7 +71,7 @@ export function MaterialsPage() {
           </div>
         </div>
         <div className="card overflow-hidden">
-          <table className="w-full text-left">
+          <table className="w-full table-fixed text-left">
             <thead><tr className="border-b border-line bg-[#f8f6ef] text-[12px] text-ink-3">
               <th className="py-2.5 pl-4 font-medium">物料</th><th className="w-32 font-medium">类别 / 结构</th>
               <th className="w-28 font-medium">pose</th><th className="w-28 font-medium">采购</th>

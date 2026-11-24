@@ -72,7 +72,7 @@ export function PurchasingPage() {
         </div>
         {view === "records" ? <Records /> : (
           <div className="card overflow-hidden">
-            <table className="w-full text-left">
+            <table className="w-full table-fixed text-left">
               <thead><tr className="border-b border-line bg-[#f8f6ef] text-[12px] text-ink-3">
                 <th className="py-2.5 pl-4 font-medium">物料</th>
                 <th className="w-24 text-right font-medium">{area ? "本区需要" : "需要"}</th>

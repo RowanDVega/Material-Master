@@ -114,7 +114,7 @@ export function TasksPage() {
         </div>
 
         <div className="card overflow-hidden">
-          <table className="w-full border-collapse text-left">
+          <table className="w-full table-fixed border-collapse text-left">
             <thead>
               <tr className="border-b border-line bg-[#f8f6ef] text-[12px] font-medium text-ink-3">
                 <th className="w-10 py-2.5 pl-4"><Checkbox checked={allOnPage} indeterminate={!allOnPage && pageIds.some((id) => selected.has(id))}

@@ -166,7 +166,7 @@ export function TaskDetailPage() {
           <section className="space-y-3">
             <SectionTitle>物料 <span className="num text-ink-3">{task.materials.length}</span></SectionTitle>
             <Card className="overflow-hidden">
-              <table className="w-full text-left text-[13px]">
+              <table className="w-full table-fixed text-left text-[13px]">
                 <thead><tr className="border-b border-line bg-[#f8f6ef] text-[12px] text-ink-3">
                   <th className="py-2 pl-5 font-medium">物料</th><th className="w-20 py-2 font-medium">数量</th>
                   <th className="w-28 py-2 font-medium">pose</th><th className="w-28 py-2 pr-5 font-medium">采购</th>
