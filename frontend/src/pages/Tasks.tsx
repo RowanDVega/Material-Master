@@ -122,6 +122,7 @@ export function TasksPage() {
           </div>
         </div>
 
+        <div className="flex justify-end empty:hidden">{data && <Pagination top page={data.page} pageSize={data.page_size} total={data.total} onChange={(p) => set({ page: String(p) })} />}</div>
         <div className="card overflow-hidden">
           <table className="w-full table-fixed border-collapse text-left">
             <thead>

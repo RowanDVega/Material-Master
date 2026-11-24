@@ -68,6 +68,7 @@ export function ReviewQueuePage() {
             <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="任务名称或编号" className="pl-9" />
           </div>
         </div>
+        <div className="flex justify-end empty:hidden">{data && <Pagination top page={data.page} pageSize={data.page_size} total={data.total} onChange={setPage} />}</div>
         <Card className="divide-y divide-line">
           {isLoading && Array.from({ length: 5 }, (_, i) => <div key={i} className="p-4"><Skeleton className="h-10" /></div>)}
           {data?.items.map((r) => (

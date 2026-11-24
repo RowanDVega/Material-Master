@@ -181,9 +181,14 @@ export function Empty({ icon, title, children, action }: { icon?: ReactNode; tit
   );
 }
 
-export function Pagination({ page, pageSize, total, onChange }: { page: number; pageSize: number; total: number; onChange: (p: number) => void }) {
+/** Page switcher. Lists show one above and one below; `top` hides it when everything fits on one page,
+ * and the bottom one scrolls back up so the new page starts at its first row. */
+export function Pagination({ page, pageSize, total, onChange: change, top }: {
+  page: number; pageSize: number; total: number; onChange: (p: number) => void; top?: boolean;
+}) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
-  if (total <= pageSize) return <div className="text-[12.5px] text-ink-3">共 <span className="num">{total}</span> 项</div>;
+  const onChange = (p: number) => { change(p); if (!top) document.querySelector("main")?.scrollTo({ top: 0 }); };
+  if (total <= pageSize) return top ? null : <div className="text-[12.5px] text-ink-3">共 <span className="num">{total}</span> 项</div>;
   return (
     <div className="flex items-center gap-3 text-[12.5px] text-ink-3">
       <span>共 <span className="num">{total}</span> 项</span>

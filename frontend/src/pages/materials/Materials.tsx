@@ -111,6 +111,7 @@ export function MaterialsPage() {
             </div>
           </div>
 
+          <div className="flex justify-end empty:hidden">{data && <Pagination top page={data.page} pageSize={data.page_size} total={data.total} onChange={(p) => set({ page: String(p) })} />}</div>
           <div className="card overflow-hidden">
             <table className="w-full table-fixed text-left">
               <thead><tr className="border-b border-line bg-[#f8f6ef] text-[12px] text-ink-3">
