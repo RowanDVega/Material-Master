@@ -185,6 +185,9 @@ def test_ai_prereview_is_advisory(client, seed):
     # submitted → pre-reviewed in the background, status untouched
     assert detail["status"] == "in_review"
     assert detail["ai_review"]["score"] == 4 and detail["ai_review"]["stale"] is False
+    # the review queue shows it on every row, without opening the task
+    row = next(i for i in client.get("/api/reviews").json()["items"] if i["task_id"] == t["id"])
+    assert row["ai_review"]["score"] == 4 and row["ai_review"]["reset_difficulty"] == "medium"
     # editing the content marks the stored pre-review stale until it is re-run
     client.put(f"/api/tasks/{t['id']}", json=task_payload(seed, action="save", name="切菜改", expected_version=detail["version"]))
     assert client.get(f"/api/tasks/{t['id']}").json()["ai_review"]["stale"] is True

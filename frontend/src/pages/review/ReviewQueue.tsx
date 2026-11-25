@@ -6,7 +6,8 @@ import { api } from "@/lib/api";
 import { relativeTime } from "@/lib/format";
 import { useAccount, useDebounced, usePlaceIcons, useStoredState } from "@/lib/hooks";
 import { PlaceGlyph } from "@/ui/glyphs";
-import type { Page as PageData } from "@/lib/types";
+import type { AiReview, Page as PageData } from "@/lib/types";
+import { AiReviewSummary } from "@/ui/AiReview";
 import { Page, PageHeader } from "@/shell/Shell";
 import { ReviewerDialog } from "@/shell/Identity";
 import { Badge, Button, Card, cx, Empty, Input, Pagination, Segmented, Select, Skeleton, Stars, Stat } from "@/ui/core";
@@ -17,6 +18,7 @@ export interface ReviewItem {
   submitter: string; kind: string; status: string; submitted_at: string; decided_at: string | null; decided_by: string;
   score: number | null; comment: string; stale: boolean; step_count: number; material_count: number;
   claim: { by: string; mine: boolean; expires_at: string } | null;
+  ai_review: AiReview | null;
 }
 
 export function ReviewQueuePage() {
@@ -83,6 +85,7 @@ export function ReviewQueuePage() {
                 <div className="text-[12px] text-ink-3">
                   <PlaceGlyph icon={placeIcon(r.scene?.id ?? r.area?.id)} size="xs" className="mr-1.5 align-[-4px]" />{r.area?.name}{r.scene ? ` / ${r.scene.name}` : ""} · {r.submitter || "未知提交者"} · {r.step_count} 步 · {r.material_count} 种物料
                 </div>
+                {r.ai_review && (r.status === "pending" || r.status === "on_hold") && <AiReviewSummary value={r.ai_review} />}
                 {r.comment && <div className={cx("mt-1 text-[12.5px]", r.status === "rejected" ? "text-rose-700" : "text-ink-2")}>{r.comment}</div>}
               </div>
               <div className="w-40 text-right text-[12px] text-ink-3">

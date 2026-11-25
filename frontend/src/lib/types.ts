@@ -30,6 +30,8 @@ export interface AiReview {
   score: number; decision: "approve" | "reject"; comment: string; duplicate_of: string;
   /** How hard it is to put the scene back between the 5 takes; absent on pre-reviews made before this rule. */
   reset_difficulty?: "easy" | "medium" | "hard";
+  /** Model that wrote it, e.g. "glm-5.3" or "gpt-6.2-sol (medium, codex)"; absent on early GLM pre-reviews. */
+  model?: string;
   content_version: number; at: string; stale: boolean;
 }
 

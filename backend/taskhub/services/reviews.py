@@ -57,6 +57,8 @@ def serialize(db: Session, review: Review, account: Account | None = None, full:
                   "expires_at": review.claim_expires_at} if claimer else None,
         "step_count": len(snap.get("steps", [])),
         "material_count": len(snap.get("materials", [])),
+        # Shown on every queue row so reviewers can scan the AI pre-review without opening the task.
+        "ai_review": ai_review.view(task),
     }
     if full:
         material_ids = [m["material_id"] for m in snap.get("materials", [])]
@@ -65,7 +67,6 @@ def serialize(db: Session, review: Review, account: Account | None = None, full:
         result["pose_current"] = {mid: current[mid].requires_pose for mid in material_ids if mid in current}
         result["pose_choices"] = review.pose_choices
         result["history"] = review.history
-        result["ai_review"] = ai_review.view(task)
     return result
 
 

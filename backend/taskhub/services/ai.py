@@ -62,6 +62,52 @@ RESET_SCORE_CAP = {"easy": 5, "medium": 4, "hard": 2}
 REVIEW_TIMEOUT = 240
 
 
+# Property order matters: the model writes the reset assessment and comment before committing to a score.
+REVIEW_PARAMETERS = {
+    "type": "object", "required": ["reset_difficulty", "comment", "score", "decision"],
+    "properties": {
+        "reset_difficulty": {"type": "string", "enum": list(RESET_SCORE_CAP)},
+        "duplicate_of": {"type": "string"},
+        "comment": {"type": "string"},
+        "score": {"type": "integer", "minimum": 1, "maximum": 5},
+        "decision": {"type": "string", "enum": ["approve", "reject"]},
+    },
+}
+
+
+def apply_review_rules(result: dict) -> dict:
+    """Validate a model's review answer and re-apply the hard rules (whichever model produced it).
+
+    Reset caps the score, hard reset / duplicate / under APPROVE_MIN_SCORE → reject, a reject scores at most
+    APPROVE_MIN_SCORE - 1, and any override is spelled out in the comment that reviewers see.
+    """
+    try:
+        score = int(result.get("score"))
+    except (TypeError, ValueError):
+        score = 0
+    decision, reset = result.get("decision"), result.get("reset_difficulty")
+    if not 1 <= score <= 5 or decision not in ("approve", "reject") or reset not in RESET_SCORE_CAP:
+        raise AppError("ai_failed", "AI 预审结果无效，请重试。", 503)
+    duplicate_of = str(result.get("duplicate_of") or "").strip()[:100]
+    overrides = []
+    if score > RESET_SCORE_CAP[reset]:
+        score = RESET_SCORE_CAP[reset]
+        overrides.append(f"复原难度{RESET_LABELS[reset]}，最高{score}分")
+    if decision == "approve":
+        why = ("复原难度高" if reset == "hard" else f"与 {duplicate_of} 重复" if duplicate_of
+               else f"不足{APPROVE_MIN_SCORE}分" if score < APPROVE_MIN_SCORE else "")
+        if why:
+            decision = "reject"
+            overrides.append(f"{why}，改为建议退回")
+    if decision == "reject":
+        score = min(score, APPROVE_MIN_SCORE - 1)
+    comment = str(result.get("comment", "")).strip()[:1900]
+    if overrides:
+        comment += f"（按规则：{'；'.join(overrides)}。）"
+    return {"score": score, "decision": decision, "reset_difficulty": reset, "comment": comment[:2000],
+            "duplicate_of": duplicate_of}
+
+
 class AI:
     def __init__(self, settings: Settings, transport: httpx.BaseTransport | None = None):
         self.settings = settings
@@ -144,48 +190,10 @@ class AI:
         return {"category": None, "reason": reason or "信息不足，请补充具体名称或规格。"}
 
     def review_task(self, payload: dict) -> dict:
-        """Advisory pre-review of one task against the platform's review standards. Never decides anything.
-
-        The hard rules are re-applied to the model's answer (reset cap, hard reset / duplicate / under 4 → reject,
-        reject → at most 3), and any override is spelled out in the comment that reviewers see.
-        """
-        # Property order matters: the model writes the reset assessment and comment before committing to a score.
-        parameters = {
-            "type": "object", "required": ["reset_difficulty", "comment", "score", "decision"],
-            "properties": {
-                "reset_difficulty": {"type": "string", "enum": list(RESET_SCORE_CAP)},
-                "duplicate_of": {"type": "string"},
-                "comment": {"type": "string"},
-                "score": {"type": "integer", "minimum": 1, "maximum": 5},
-                "decision": {"type": "string", "enum": ["approve", "reject"]},
-            },
-        }
-        result = self._call("review_task", parameters, REVIEW_RULES, payload, timeout=REVIEW_TIMEOUT)
-        try:
-            score = int(result.get("score"))
-        except (TypeError, ValueError):
-            score = 0
-        decision, reset = result.get("decision"), result.get("reset_difficulty")
-        if not 1 <= score <= 5 or decision not in ("approve", "reject") or reset not in RESET_SCORE_CAP:
-            raise AppError("ai_failed", "AI 预审结果无效，请重试。", 503)
-        duplicate_of = str(result.get("duplicate_of") or "").strip()[:100]
-        overrides = []
-        if score > RESET_SCORE_CAP[reset]:
-            score = RESET_SCORE_CAP[reset]
-            overrides.append(f"复原难度{RESET_LABELS[reset]}，最高{score}分")
-        if decision == "approve":
-            why = ("复原难度高" if reset == "hard" else f"与 {duplicate_of} 重复" if duplicate_of
-                   else f"不足{APPROVE_MIN_SCORE}分" if score < APPROVE_MIN_SCORE else "")
-            if why:
-                decision = "reject"
-                overrides.append(f"{why}，改为建议退回")
-        if decision == "reject":
-            score = min(score, APPROVE_MIN_SCORE - 1)
-        comment = str(result.get("comment", "")).strip()[:1900]
-        if overrides:
-            comment += f"（按规则：{'；'.join(overrides)}。）"
-        return {"score": score, "decision": decision, "reset_difficulty": reset, "comment": comment[:2000],
-                "duplicate_of": duplicate_of}
+        """Advisory pre-review of one task against the platform's review standards. Never decides anything."""
+        result = apply_review_rules(self._call("review_task", REVIEW_PARAMETERS, REVIEW_RULES, payload,
+                                               timeout=REVIEW_TIMEOUT))
+        return result | {"model": self.settings.glm_model}
 
     def suggest_area(self, name: str, description: str, areas: list[dict]) -> dict:
         parameters = {
