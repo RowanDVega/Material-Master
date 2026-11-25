@@ -14,15 +14,52 @@ from ..errors import AppError
 
 log = logging.getLogger(__name__)
 
+TAKES_PER_TASK = 5
+APPROVE_MIN_SCORE = 4  # 3 = "could be recorded, but weak": suggest sending it back
+
 REVIEW_RULES = (
-    "你是桌面手物交互数据采集平台的任务审核员。按平台既有审核标准给任务打分并给出建议。"
-    "通过标准：有真实明确的场景用途；包含工具或机构的使用并产生状态变化（装配、锁扣、调节、封口、测量等），而不只是拿起放下；"
-    "步骤连贯、最后有可验证的完成状态；主要交互对象是可估计pose的刚体（柔性物、细小散件、耗材只能作辅助）；物料常见、价格合理、可落实；"
-    "与已有任务不重复。驳回情形：纯拿放/摆放/分拣装篮；真实易变质食物；以豆粒硬币等细小散件为核心；香烟；物料昂贵或不典型；"
-    "装进去又原样取出等撤回式流程；断电设备无法产出所述结果；无印泥的干式压印；与已有任务核心动作重复；意义不明。"
-    "评分1-5：5=完整工具使用且主要对象可追踪，4=合理但pose或交互有局限，3=可用但交互偏弱或主要对象柔性，2及以下=应驳回。"
-    "请严格把关，不要因为步骤写得完整就默认通过。"
-    "comment 用一两句审核员口吻的中文写理由，指出pose可追踪性和主要风险；若与 existing_tasks 中某个任务重复，在 duplicate_of 写出其编号。")
+    "你是桌面手物交互数据采集平台的任务审核员，按平台审核标准给任务打分。默认从严："
+    "只有每一项都明确满足才建议通过；信息缺失或含糊按不满足处理，不要替提交人补全或假设“应该可以”；步骤写得长、写得完整不加分。"
+    f"【采集方式】每个任务要录制{TAKES_PER_TASK}遍，每遍都从同一个初始状态开始、到同一个完成状态结束；"
+    "两遍之间由采集员在镜头外把现场复原到初始状态，复原不是任务步骤。"
+    "（任务步骤里自己“装进去又原样取出、扎好又解开”属于撤回式流程，仍应驳回；这和镜头外复原是两回事。）"
+    "必须评估每遍结束后复原到初始状态的难度 reset_difficulty："
+    "easy=徒手逆向操作就能复原（解扣、拧松、拆下、折回、拨回原位），不消耗物料，一两分钟内完成；"
+    "medium=每遍要换上少量廉价易得的耗材或被加工件（标签、贴纸、扎带、胶针、一张纸、一个袋子、一个纸盒等），"
+    "或要几分钟拆解返工，但工具和主要对象完好可重复使用、现场无需清洁；"
+    "hard=工具、设备或贵重的主要对象被损坏或每遍都要换新；液体、粉末、膏体、食物被倒出、挤出、洒漏或需要清洗晾干；"
+    "需要等待胶水固化或长时间冷却；复原超过约5分钟或需要专门技巧；每遍耗材成本明显；"
+    f"或{TAKES_PER_TASK}遍结果不稳定——结果依赖信号、电量、手机或环境条件、随机结果，或需要特定故障品才能演示，"
+    "即使备注给了兜底判据也算 hard。"
+    "hard 必须驳回；medium 最高4分，并在 comment 写明每遍要换什么。"
+    "【通过需全部满足】有真实明确的场景用途，每个动作都有来由；"
+    "核心是工具或机构的使用并产生状态变化（装配、锁扣、调节、封口、测量等），而不只是拿起放下；"
+    "拿放、摆位、贴价签、写标签、擦拭、翻看只能作辅助步骤，不能撑起任务，也不能充当“可验证的完成状态”；"
+    "步骤连贯，最后有由核心操作直接产生的可验证完成状态；"
+    "主要交互对象是可估计pose的刚体——工具和核心操作所作用的对象（被装配、被锁扣、被调节、被加工的物体）都算主要对象；"
+    "柔性物、细小散件、耗材只能作辅助；工具虽是刚体，但它作用的对象是柔性物（衣物、袜子、布面、伞面、袋子、膜、绳带）"
+    "或细小件（胶针、硬币、豆粒、小卡扣），也不能通过；"
+    f"物料常见、价格合理，{TAKES_PER_TASK}遍所需数量可落实；与已有任务不重复。"
+    "【驳回情形】纯拿放/摆放/分拣装篮；真实易变质食物；以豆粒硬币等细小散件为核心；香烟；物料昂贵或不典型；"
+    "撤回式流程；断电设备无法产出所述结果；无印泥的干式压印；只擦拭、只书写、只翻找贴签；"
+    "只拨一次读数或调一次档位而没有后续用途；"
+    "与已有任务核心动作重复——用同一种工具或机构完成同一类操作和目的即算重复，换个物品、换个场景、加几步贴签写标签都不构成新任务；"
+    "意义不明或动作缺少来由；复原难度为 hard。"
+    "【评分】先判断复原难度和有无驳回情形，再打分。"
+    "5=核心工具或机构使用完整、主要对象都是可追踪刚体、复原 easy、找不出明显风险，应当少给；"
+    "4=合理可采，但有一处局限（pose、遮挡、细小部件、交互偏单一，或复原要换耗材）；"
+    "3=勉强能录但交互偏弱或有两处以上局限，不建议通过；2及以下=应驳回。"
+    f"只有{APPROVE_MIN_SCORE}分及以上才能 approve；拿不准时给更低的分。"
+    "comment 用两三句审核员口吻的中文：先给结论和主要理由，点明pose可追踪性和最大风险，"
+    "最后写“复原难度：易/中/难”及每遍复原要做什么。"
+    "只有判定为重复时才在 duplicate_of 写 existing_tasks 中的编号（如 T0123），部分相似写在 comment 里。"
+)
+
+RESET_LABELS = {"easy": "易", "medium": "中", "hard": "难"}
+# Highest score each reset difficulty allows; "hard" is a reject.
+RESET_SCORE_CAP = {"easy": 5, "medium": 4, "hard": 2}
+# Reasoning models think for a while over the full rule set; pre-review runs in the background.
+REVIEW_TIMEOUT = 240
 
 
 class AI:
@@ -34,7 +71,7 @@ class AI:
     def enabled(self) -> bool:
         return self.settings.ai_enabled
 
-    def _call(self, tool: str, parameters: dict, system: str, payload) -> dict:
+    def _call(self, tool: str, parameters: dict, system: str, payload, timeout: float = 90) -> dict:
         if not self.enabled:
             raise AppError("ai_not_configured", "AI 服务尚未配置，请手动填写。", 503)
         body = {
@@ -48,7 +85,7 @@ class AI:
             "temperature": 0.1,
         }
         try:
-            with httpx.Client(timeout=httpx.Timeout(90, connect=5), transport=self.transport) as client:
+            with httpx.Client(timeout=httpx.Timeout(timeout, connect=5), transport=self.transport) as client:
                 response = client.post(self.settings.glm_api_url, json=body,
                                        headers={"Authorization": f"Bearer {self.settings.glm_api_key}"})
                 response.raise_for_status()
@@ -107,25 +144,48 @@ class AI:
         return {"category": None, "reason": reason or "信息不足，请补充具体名称或规格。"}
 
     def review_task(self, payload: dict) -> dict:
-        """Advisory pre-review of one task against the platform's review standards. Never decides anything."""
+        """Advisory pre-review of one task against the platform's review standards. Never decides anything.
+
+        The hard rules are re-applied to the model's answer (reset cap, hard reset / duplicate / under 4 → reject,
+        reject → at most 3), and any override is spelled out in the comment that reviewers see.
+        """
+        # Property order matters: the model writes the reset assessment and comment before committing to a score.
         parameters = {
-            "type": "object", "required": ["score", "decision", "comment"],
+            "type": "object", "required": ["reset_difficulty", "comment", "score", "decision"],
             "properties": {
-                "score": {"type": "integer", "minimum": 1, "maximum": 5},
-                "decision": {"type": "string", "enum": ["approve", "reject"]},
+                "reset_difficulty": {"type": "string", "enum": list(RESET_SCORE_CAP)},
                 "duplicate_of": {"type": "string"},
                 "comment": {"type": "string"},
+                "score": {"type": "integer", "minimum": 1, "maximum": 5},
+                "decision": {"type": "string", "enum": ["approve", "reject"]},
             },
         }
-        result = self._call("review_task", parameters, REVIEW_RULES, payload)
+        result = self._call("review_task", parameters, REVIEW_RULES, payload, timeout=REVIEW_TIMEOUT)
         try:
             score = int(result.get("score"))
         except (TypeError, ValueError):
             score = 0
-        if not 1 <= score <= 5 or result.get("decision") not in ("approve", "reject"):
+        decision, reset = result.get("decision"), result.get("reset_difficulty")
+        if not 1 <= score <= 5 or decision not in ("approve", "reject") or reset not in RESET_SCORE_CAP:
             raise AppError("ai_failed", "AI 预审结果无效，请重试。", 503)
-        return {"score": score, "decision": result["decision"], "comment": str(result.get("comment", ""))[:2000],
-                "duplicate_of": str(result.get("duplicate_of") or "")[:100]}
+        duplicate_of = str(result.get("duplicate_of") or "").strip()[:100]
+        overrides = []
+        if score > RESET_SCORE_CAP[reset]:
+            score = RESET_SCORE_CAP[reset]
+            overrides.append(f"复原难度{RESET_LABELS[reset]}，最高{score}分")
+        if decision == "approve":
+            why = ("复原难度高" if reset == "hard" else f"与 {duplicate_of} 重复" if duplicate_of
+                   else f"不足{APPROVE_MIN_SCORE}分" if score < APPROVE_MIN_SCORE else "")
+            if why:
+                decision = "reject"
+                overrides.append(f"{why}，改为建议退回")
+        if decision == "reject":
+            score = min(score, APPROVE_MIN_SCORE - 1)
+        comment = str(result.get("comment", "")).strip()[:1900]
+        if overrides:
+            comment += f"（按规则：{'；'.join(overrides)}。）"
+        return {"score": score, "decision": decision, "reset_difficulty": reset, "comment": comment[:2000],
+                "duplicate_of": duplicate_of}
 
     def suggest_area(self, name: str, description: str, areas: list[dict]) -> dict:
         parameters = {

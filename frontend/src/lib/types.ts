@@ -28,6 +28,8 @@ export interface TaskMaterialLine {
 
 export interface AiReview {
   score: number; decision: "approve" | "reject"; comment: string; duplicate_of: string;
+  /** How hard it is to put the scene back between the 5 takes; absent on pre-reviews made before this rule. */
+  reset_difficulty?: "easy" | "medium" | "hard";
   content_version: number; at: string; stale: boolean;
 }
 

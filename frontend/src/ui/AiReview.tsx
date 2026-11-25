@@ -5,7 +5,14 @@ import { RefreshCw, Sparkles } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { relativeTime } from "@/lib/format";
 import type { AiReview } from "@/lib/types";
-import { Badge, Button, cx, Stars } from "./core";
+import { Badge, Button, cx, Stars, type Tone } from "./core";
+
+/** Reset difficulty between the 5 takes of a task. */
+const RESET: Record<NonNullable<AiReview["reset_difficulty"]>, { label: string; tone: Tone }> = {
+  easy: { label: "易", tone: "emerald" },
+  medium: { label: "中", tone: "amber" },
+  hard: { label: "难", tone: "rose" },
+};
 
 /** Advisory model pre-review. Shown to help reviewers; it never approves, rejects or publishes anything. */
 export function AiReviewPanel({ taskId, value, onUse, className }: {
@@ -35,6 +42,7 @@ export function AiReviewPanel({ taskId, value, onUse, className }: {
             <Stars value={current.score} size={15} />
             <span className="num text-[13px] font-semibold">{current.score} 分</span>
             <Badge tone={current.decision === "approve" ? "accent" : "rose"}>{current.decision === "approve" ? "建议通过" : "建议退回"}</Badge>
+            {current.reset_difficulty && <Badge tone={RESET[current.reset_difficulty].tone}>复原{RESET[current.reset_difficulty].label}</Badge>}
             {current.duplicate_of && <Badge tone="amber">疑似重复 {current.duplicate_of}</Badge>}
           </div>
           <p className="text-[13px] leading-relaxed text-ink-2">{current.comment}</p>
