@@ -21,8 +21,9 @@ def _done(db: Session):
 
 
 @router.get("/overview")
-def overview(db: Session = Depends(get_db), area_id: UUID | None = None, status: str | None = None, q: str = ""):
-    return svc.overview(db, area_id, status, q)
+def overview(db: Session = Depends(get_db), area_id: UUID | None = None, status: str | None = None, q: str = "",
+             include_others: bool = False):
+    return svc.overview(db, area_id, status, q, include_others)
 
 
 @router.get("/areas")

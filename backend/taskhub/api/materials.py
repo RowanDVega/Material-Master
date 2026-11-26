@@ -20,18 +20,19 @@ def _done(db: Session):
 def list_materials(db: Session = Depends(get_db), q: str = "", category: str | None = None,
                    structure: str | None = None, manager: str | None = None, purchase: str | None = None,
                    has_link: bool | None = None, pose: str | None = None, archived: bool = False,
-                   review: bool = False, sort: str = "code", page: int = 1, page_size: int = 50):
+                   review: bool = False, sort: str = "code", page: int = 1, page_size: int = 50,
+                   duplicates: str = ""):
     stmt = svc.query(db, q=q, category=category, structure=structure, manager=manager, has_link=has_link,
-                     pose=pose, archived=archived, review=review, sort=sort)
+                     pose=pose, archived=archived, review=review, sort=sort, duplicates=duplicates)
     return svc.page(db, stmt, page, page_size, purchase)
 
 
 @router.get("/facets")
 def facets(db: Session = Depends(get_db), q: str = "", category: str | None = None, structure: str | None = None,
            manager: str | None = None, purchase: str | None = None, pose: str | None = None, archived: bool = False,
-           review: bool = False):
-    return svc.facets(db, q=q, archived=archived, review=review, category=category, structure=structure,
-                      manager=manager, purchase=purchase, pose=pose)
+           review: bool = False, duplicates: str = ""):
+    return svc.facets(db, q=q, archived=archived, review=review, duplicates=duplicates, category=category,
+                      structure=structure, manager=manager, purchase=purchase, pose=pose)
 
 
 @router.get("/similar")
@@ -143,6 +144,13 @@ def merge(material_id: UUID, payload: dict = Body(...), db: Session = Depends(ge
     target = svc.merge(db, material_id, payload.get("target_id"), actor)
     _done(db)
     return svc.detail(db, target.id)
+
+
+@router.post("/{material_id}/unmerge")
+def unmerge(material_id: UUID, db: Session = Depends(get_db), actor: str = Depends(get_actor)):
+    source = svc.unmerge(db, material_id, actor)
+    _done(db)
+    return svc.detail(db, source.id)
 
 
 @router.post("/distinct")

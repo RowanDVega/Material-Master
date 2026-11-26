@@ -10,7 +10,7 @@ import type { MaterialSummary } from "@/lib/types";
 import { Page, PageHeader } from "@/shell/Shell";
 import { Badge, Button, Card, Checkbox, cx, Empty, Input, Segmented, Skeleton, Tip } from "@/ui/core";
 import { Dialog } from "@/ui/overlay";
-import { PurchaseBadge } from "@/ui/status";
+import { DuplicateBadge, PurchaseBadge, TaskLinkBadge } from "@/ui/status";
 import { PlaceGlyph } from "@/ui/glyphs";
 import { RecordPurchaseDialog, type PurchaseTarget } from "./RecordPurchaseDialog";
 import { AddToListDialog } from "./AddToListDialog";
@@ -38,13 +38,20 @@ export function PurchasingPage() {
   };
   const { data: areas } = useQuery({ queryKey: ["purchasing", "areas"], queryFn: () => api.get<AreaRow[]>("/api/purchasing/areas") });
   const placeIcon = usePlaceIcons();
-  const status = view === "todo" ? undefined : view === "all" || view === "records" ? undefined : view;
+  const status = view === "todo" || view === "unlinked" || view === "records" ? undefined : view;
+  // Everything not needed by a published task (and duplicates) follows at the end of 需要采购, and has its own tab.
+  const withOthers = (view === "todo" || view === "unlinked") && !area;
   const { data, isLoading } = useQuery({
-    queryKey: ["purchasing", "overview", area, status, query], enabled: view !== "records", placeholderData: keepPreviousData,
-    queryFn: () => api.get<{ items: Item[]; counts: Record<string, number> }>("/api/purchasing/overview", { area_id: area, status, q: query }),
+    queryKey: ["purchasing", "overview", area, status, query, withOthers], enabled: view !== "records", placeholderData: keepPreviousData,
+    queryFn: () => api.get<{ items: Item[]; counts: Record<string, number>; others: Item[] }>("/api/purchasing/overview",
+      { area_id: area, status, q: query, include_others: withOthers || undefined }),
   });
-  const items = (data?.items ?? []).filter((i) => view !== "todo" || i.purchase.status === "pending" || i.purchase.status === "partial");
+  const items = view === "unlinked" ? [] : (data?.items ?? []).filter((i) => view !== "todo" || i.purchase.status === "pending" || i.purchase.status === "partial");
+  const others = withOthers ? data?.others ?? [] : [];
+  const unlinked = others.filter((o) => !o.duplicate_of);
+  const duplicates = others.filter((o) => o.duplicate_of);
   const counts = data?.counts ?? {};
+  const buyRow = (m: Item) => setBuy({ id: m.id, name: m.name, code: m.code, outstanding: m.purchase.outstanding, unit: m.unit, areaId: area || undefined });
 
   return (
     <>
@@ -66,6 +73,7 @@ export function PurchasingPage() {
             { value: "covered", label: "已备齐", count: counts.covered ?? 0 },
             { value: "reuse", label: "复用已有", count: counts.reuse ?? 0 },
             { value: "unsuitable", label: "不适用", count: counts.unsuitable ?? 0 },
+            { value: "unlinked", label: "无已发布任务", count: counts.unlinked !== undefined ? counts.unlinked + (counts.duplicate ?? 0) : undefined },
             { value: "records", label: "采购记录" },
           ]} />
           {view !== "records" && (
@@ -82,48 +90,23 @@ export function PurchasingPage() {
                 <th className="py-2.5 pl-4 font-medium">物料</th>
                 <th className="w-24 text-right font-medium">{area ? "本区需要" : "需要"}</th>
                 <th className="w-20 text-right font-medium">已购</th><th className="w-20 text-right font-medium">还缺</th>
-                <th className="w-28 pl-5 font-medium">状态</th><th className="w-48 font-medium">用于</th><th className="w-36" />
+                <th className="w-48 pl-5 font-medium">状态</th><th className="w-48 font-medium">用于</th><th className="w-36" />
               </tr></thead>
               <tbody>
                 {isLoading && Array.from({ length: 8 }, (_, i) => <tr key={i}><td colSpan={7} className="px-4 py-2"><Skeleton className="h-10" /></td></tr>)}
-                {items.map((m) => (
-                  <tr key={m.id} className="border-b border-line/70 last:border-0 hover:bg-[#f8f6ef]">
-                    <td className="py-2 pl-4">
-                      <div className="flex items-center gap-3">
-                        {m.photo ? <img src={m.photo} alt="" loading="lazy" className="size-10 shrink-0 rounded-lg object-cover ring-1 ring-line" />
-                          : <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-sunken text-ink-3"><Package className="size-4" /></span>}
-                        <div className="min-w-0">
-                          <Link to={`/materials/${m.id}`} className="block truncate text-[13.5px] font-medium hover:text-accent">{m.name}</Link>
-                          <div className="truncate text-[12px] text-ink-3"><span className="font-mono">{m.code}</span>{m.spec ? ` · ${m.spec}` : ""}
-                            {m.unsuitable_reason && <span className="text-rose-700"> · {m.unsuitable_reason}</span>}</div>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="num text-right text-[13.5px]">{qty(area ? m.area_required : m.purchase.required)}<span className="ml-0.5 text-[12px] text-ink-3">{m.unit}</span></td>
-                    <td className="num text-right text-[13.5px] text-ink-2">{qty(m.purchase.bought)}</td>
-                    <td className={cx("num text-right text-[13.5px] font-semibold", m.purchase.outstanding > 0 ? "text-amber-700" : "text-ink-3")}>{qty(m.purchase.outstanding)}</td>
-                    <td className="pl-5"><PurchaseBadge status={m.purchase.status} /></td>
-                    <td className="text-[12px] text-ink-3">
-                      <Tip text={<div>{m.areas.map((a) => <div key={a.id}>{a.name}：{qty(a.required)}</div>)}{m.extra ? <div>单独加入：{qty(m.extra)}</div> : null}</div>}>
-                        <span>{m.task_count ? `${m.task_count} 个任务 · ${m.areas.length} 个区` : ""}
-                          {m.extra ? <span className={m.task_count ? "ml-1" : ""}>{m.task_count ? "+ " : ""}单独加入 <span className="num">{qty(m.extra)}</span></span> : null}</span>
-                      </Tip>
-                    </td>
-                    <td className="pr-4 text-right">
-                      <div className="flex items-center justify-end gap-1">
-                        {m.link && <Tip text={m.link_spec || m.link}><a href={m.link} target="_blank" rel="noreferrer"
-                          className="grid size-8 place-items-center rounded-lg text-ink-3 hover:bg-sunken hover:text-accent"><ExternalLink className="size-4" /></a></Tip>}
-                        <Button size="sm" variant={m.purchase.outstanding > 0 ? "secondary" : "ghost"} icon={<ShoppingCart className="size-3.5" />}
-                          onClick={() => setBuy({ id: m.id, name: m.name, code: m.code, outstanding: m.purchase.outstanding, unit: m.unit, areaId: area || undefined })}>
-                          记录采购
-                        </Button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {items.map((m) => <Row key={m.id} m={m} area={area} onBuy={buyRow} />)}
+                {withOthers && !isLoading && others.length > 0 && <>
+                  {unlinked.length > 0 && <TailHeader title={`没有已发布任务的物料 · ${unlinked.length} 个`}
+                    hint="不计入上面的采购数量，也不会导出到采购表。之前买过的可以直接“记录采购”；排序：未发布任务的物料在前，无任何任务的在后。" />}
+                  {unlinked.map((m) => <Row key={m.id} m={m} area={area} onBuy={buyRow} tail />)}
+                  {duplicates.length > 0 && <TailHeader title={`重复物料 · ${duplicates.length} 个`}
+                    hint="和另一款物料是同一款，采购和任务都记在被复用的那款上。点“复用 Mxxxx”查看；如果判断错了，可在被复用物料的详情页拆分恢复。" />}
+                  {duplicates.map((m) => <Row key={m.id} m={m} area={area} onBuy={buyRow} tail />)}
+                </>}
               </tbody>
             </table>
-            {data && items.length === 0 && <Empty icon={<ShoppingCart className="size-5" />} title={view === "todo" ? "这里的物料都备齐了" : "没有物料"} />}
+            {data && items.length === 0 && others.length === 0 && <Empty icon={<ShoppingCart className="size-5" />} title={view === "todo" ? "这里的物料都备齐了" : "没有物料"} />}
+            {area && view === "unlinked" && <Empty icon={<ShoppingCart className="size-5" />} title="选择“全部场景区”查看没有已发布任务的物料" />}
           </div>
         )}
       </Page>
@@ -132,6 +115,56 @@ export function PurchasingPage() {
       <ImportDialog open={importOpen} onOpenChange={setImportOpen} />
       <AddToListDialog open={addOpen} onOpenChange={setAddOpen} />
     </>
+  );
+}
+
+function TailHeader({ title, hint }: { title: string; hint: string }) {
+  return (
+    <tr className="border-b border-line bg-sunken/60">
+      <td colSpan={7} className="px-4 py-2.5">
+        <div className="text-[13px] font-semibold text-ink-2">{title}</div>
+        <div className="mt-0.5 text-[12px] text-ink-3">{hint}</div>
+      </td>
+    </tr>
+  );
+}
+
+function Row({ m, area, onBuy, tail }: { m: Item; area: string; onBuy: (m: Item) => void; tail?: boolean }) {
+  const dash = <span className="text-ink-3">—</span>;
+  return (
+    <tr className={cx("border-b border-line/70 last:border-0 hover:bg-[#f8f6ef]", m.duplicate_of && "opacity-80")}>
+      <td className="py-2 pl-4">
+        <div className="flex items-center gap-3">
+          {m.photo ? <img src={m.photo} alt="" loading="lazy" className="size-10 shrink-0 rounded-lg object-cover ring-1 ring-line" />
+            : <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-sunken text-ink-3"><Package className="size-4" /></span>}
+          <div className="min-w-0">
+            <Link to={`/materials/${m.duplicate_of?.id ?? m.id}`} className="block truncate text-[13.5px] font-medium hover:text-accent">{m.name}</Link>
+            <div className="truncate text-[12px] text-ink-3"><span className="font-mono">{m.code}</span>{m.spec ? ` · ${m.spec}` : ""}
+              {m.unsuitable_reason && <span className="text-rose-700"> · {m.unsuitable_reason}</span>}</div>
+          </div>
+        </div>
+      </td>
+      <td className="num text-right text-[13.5px]">{tail ? dash : <>{qty(area ? m.area_required : m.purchase.required)}<span className="ml-0.5 text-[12px] text-ink-3">{m.unit}</span></>}</td>
+      <td className="num text-right text-[13.5px] text-ink-2">{tail && !m.purchase.bought ? dash : qty(m.purchase.bought)}</td>
+      <td className={cx("num text-right text-[13.5px] font-semibold", m.purchase.outstanding > 0 ? "text-amber-700" : "text-ink-3")}>{tail ? dash : qty(m.purchase.outstanding)}</td>
+      <td className="pl-5">{m.duplicate_of ? <DuplicateBadge of={m.duplicate_of} /> : tail && m.task_link ? <TaskLinkBadge link={m.task_link} /> : <PurchaseBadge status={m.purchase.status} />}</td>
+      <td className="text-[12px] text-ink-3">
+        {tail ? <span className="line-clamp-2">{m.duplicate_of ? `与 ${m.duplicate_of.code} ${m.duplicate_of.name} 是同一款` : m.task_link?.label}</span> : (
+          <Tip text={<div>{m.areas.map((a) => <div key={a.id}>{a.name}：{qty(a.required)}</div>)}{m.extra ? <div>单独加入：{qty(m.extra)}</div> : null}</div>}>
+            <span>{m.task_count ? `${m.task_count} 个任务 · ${m.areas.length} 个区` : ""}
+              {m.extra ? <span className={m.task_count ? "ml-1" : ""}>{m.task_count ? "+ " : ""}单独加入 <span className="num">{qty(m.extra)}</span></span> : null}</span>
+          </Tip>
+        )}
+      </td>
+      <td className="pr-4 text-right">
+        <div className="flex items-center justify-end gap-1">
+          {m.link && <Tip text={m.link_spec || m.link}><a href={m.link} target="_blank" rel="noreferrer"
+            className="grid size-8 place-items-center rounded-lg text-ink-3 hover:bg-sunken hover:text-accent"><ExternalLink className="size-4" /></a></Tip>}
+          {!m.duplicate_of && <Button size="sm" variant={m.purchase.outstanding > 0 ? "secondary" : "ghost"} icon={<ShoppingCart className="size-3.5" />}
+            onClick={() => onBuy(m)}>记录采购</Button>}
+        </div>
+      </td>
+    </tr>
   );
 }
 

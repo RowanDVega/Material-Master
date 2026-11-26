@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Archive, ArchiveRestore, ArrowLeft, Ban, ExternalLink, GitMerge, ImagePlus, Link2, MoreHorizontal, Pencil, Plus,
-  ListPlus, Recycle, ShoppingCart, Trash2 } from "lucide-react";
+  ListPlus, Recycle, ShoppingCart, Split, Trash2 } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { dateText, qty } from "@/lib/format";
 import { useMeta } from "@/lib/hooks";
 import { ChipGroup } from "@/ui/facets";
 import { CategoryGlyph } from "@/ui/glyphs";
-import type { MaterialSummary, Page, TaskSummary } from "@/lib/types";
+import type { MaterialRef, MaterialSummary, Page, TaskSummary } from "@/lib/types";
 import { Badge, Button, Card, cx, Empty, Field, Input, Segmented, SectionTitle, Select, Skeleton, Textarea } from "@/ui/core";
 import { Dialog, Drawer, Menu, useConfirm } from "@/ui/overlay";
 import { PoseBadge, PurchaseBadge, TaskStatusBadge } from "@/ui/status";
@@ -18,9 +18,11 @@ import { AddToListDialog } from "../purchasing/AddToListDialog";
 
 interface LinkRow { id: string; kind: "online" | "offline"; url: string; shop: string; spec: string; notes: string; archived: boolean }
 interface MaterialFull extends MaterialSummary {
-  notes: string; provenance: string; aliases: string[]; links: LinkRow[]; merged: { id: string; code: string; name: string }[];
+  notes: string; provenance: string; aliases: string[]; links: LinkRow[]; merged: { id: string; code: string; name: string; spec?: string }[];
   photos: { id: string; url: string; thumb: string; purchase_id: string | null; created_at: string; name: string }[];
   mesh_path: string; reusable_note: string; food_notice: string; requested_id: string;
+  /** Set when the page was opened through a duplicate that was merged into this material. */
+  requested?: MaterialRef | null;
 }
 interface PurchaseRow { id: string; quantity: number; unit: string; purchased_on: string; note: string; source: string; actor: string;
   voided: boolean; void_reason: string; area: { id: string; name: string } | null; photos: { id: string; thumb: string; url: string }[] }
@@ -47,7 +49,14 @@ export function MaterialDetailPage() {
   const [merging, setMerging] = useState(false);
   const photoInput = useRef<HTMLInputElement>(null);
 
-  useEffect(() => { if (m && m.id !== materialId) navigate(`/materials/${m.id}`, { replace: true }); }, [m, materialId, navigate]);
+  const location = useLocation();
+  const via = (location.state as { via?: MaterialRef } | null)?.via;
+  useEffect(() => { if (m && m.id !== materialId) navigate(`/materials/${m.id}`, { replace: true, state: m.requested ? { via: m.requested } : null }); }, [m, materialId, navigate]);
+  const unmerge = async (x: { id: string; code: string; name: string }) => {
+    const r = await confirm({ title: `拆分 ${x.code} ${x.name}？`, confirmText: "拆分恢复",
+      body: `${x.code} 会恢复成一款独立物料，以后不再被当作 ${m!.code} 的重复。合并时有记录的任务用量会还给它；没有记录的需要在任务里重新选物料。` });
+    if (r.ok) mutate.mutate(() => api.post(`/api/materials/${x.id}/unmerge`, {}), { onSuccess: () => toast.success(`已拆分 ${x.code}`) });
+  };
   const mutate = useMutation({
     mutationFn: (fn: () => Promise<unknown>) => fn(),
     onSuccess: () => client.invalidateQueries(),
@@ -115,8 +124,9 @@ export function MaterialDetailPage() {
             <input ref={photoInput} type="file" accept="image/*,.heic,.heif" multiple className="hidden" onChange={(e) => { upload(e.target.files); e.target.value = ""; }} />
           </div>
         </div>
-        {(m.unsuitable || m.reusable || m.food_notice || m.category_review) && (
+        {(m.unsuitable || m.reusable || m.food_notice || m.category_review || via) && (
           <div className="mt-4 space-y-2">
+            {via && <Notice tone="accent">你打开的 <span className="font-mono">{via.code}</span> {via.name} 是重复物料，复用的就是这一款（{m.code}）。如果其实不是同一款，可以在右侧“已合并进来的物料”里拆分恢复。</Notice>}
             {m.category_review && (
               <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2 text-[13px] text-amber-900">
                 <span>分类「{m.category_label}」是自动归的，看一眼对不对：</span>
@@ -248,8 +258,14 @@ export function MaterialDetailPage() {
           {m.notes && <Card className="px-4 py-3 text-[13px] whitespace-pre-wrap text-ink-2">{m.notes}</Card>}
           {m.merged.length > 0 && (
             <Card className="px-4 py-3 text-[12.5px]">
-              <div className="mb-1.5 font-medium text-ink-2">已合并进来的物料</div>
-              {m.merged.map((x) => <div key={x.id} className="text-ink-3 line-through">{x.code} {x.name}</div>)}
+              <div className="mb-1 font-medium text-ink-2">已合并进来的物料（重复，复用本物料）</div>
+              <div className="mb-1.5 text-[11.5px] text-ink-3">判断错了、其实不是同一款的，点“拆分”恢复成独立物料。</div>
+              {m.merged.map((x) => (
+                <div key={x.id} className={cx("-mx-1.5 flex items-center gap-2 rounded-md px-1.5 py-1", via?.id === x.id && "bg-accent-soft/60")}>
+                  <span className="font-mono text-ink-3">{x.code}</span><span className="min-w-0 flex-1 truncate text-ink-2" title={x.spec || x.name}>{x.name}</span>
+                  <Button size="sm" variant="ghost" icon={<Split className="size-3.5" />} onClick={() => unmerge(x)}>拆分</Button>
+                </div>
+              ))}
             </Card>
           )}
           {m.provenance && (

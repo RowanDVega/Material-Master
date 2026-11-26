@@ -10,7 +10,7 @@ import { Badge, Button, Empty, Input, Pagination, Segmented, Skeleton, Tip } fro
 import { ChipGroup, FacetList, FilterTag } from "@/ui/facets";
 import { CategoryGlyph } from "@/ui/glyphs";
 import { Popover } from "@/ui/overlay";
-import { PoseBadge, PurchaseBadge } from "@/ui/status";
+import { DuplicateBadge, PoseBadge, PurchaseBadge } from "@/ui/status";
 import { NewMaterialDialog } from "./NewMaterialDialog";
 
 const PURCHASE_TABS = [
@@ -40,7 +40,9 @@ export function MaterialsPage() {
   const active = { category: get("category"), purchase: get("purchase"), structure: get("structure"), pose: get("pose"),
     manager: get("manager"), review: get("review") };
   const archived = get("archived") === "1";
-  const base = { q: query, archived, ...Object.fromEntries(Object.entries(active).filter(([, v]) => v)) };
+  // Duplicates (merged into another material) stay listed, marked with the material they reuse.
+  const duplicates = get("dup") === "only" ? "only" : archived ? "" : "include";
+  const base = { q: query, archived, duplicates, ...Object.fromEntries(Object.entries(active).filter(([, v]) => v)) };
   const filters = { ...base, sort: get("sort") || "code", page: Number(get("page") || 1), page_size: 50 };
   const { data, isLoading } = useQuery({ queryKey: ["materials", filters], placeholderData: keepPreviousData,
     queryFn: () => api.get<PageData<MaterialSummary>>("/api/materials", filters) });
@@ -53,7 +55,7 @@ export function MaterialsPage() {
   const sum = (facet: Counted) => Object.values(facets?.[facet] ?? {}).reduce((a, b) => a + b, 0);
   const structureName = (c: string) => meta?.structures.find((s) => s.code === c)?.name ?? c;
   const managers = Object.entries(facets?.manager ?? {}).filter(([m]) => m).sort((a, b) => b[1] - a[1]);
-  const panelActive = [active.structure, active.pose, active.manager, archived ? "1" : ""].filter(Boolean).length;
+  const panelActive = [active.structure, active.pose, active.manager, archived ? "1" : "", duplicates === "only" ? "1" : ""].filter(Boolean).length;
 
   return (
     <>
@@ -96,8 +98,9 @@ export function MaterialsPage() {
                 options={POSE.map((p) => ({ ...p, count: facets ? count("pose", p.value) : undefined }))} />
               {managers.length > 0 && <ChipGroup title="管理人" value={active.manager} onChange={(v) => set({ manager: v || null })}
                 options={managers.map(([m, n]) => ({ value: m, label: m, count: n }))} />}
-              <ChipGroup title="范围" value={archived ? "1" : ""} onChange={(v) => set({ archived: v || null })}
-                options={[{ value: "1", label: "只看已归档" }]} />
+              <ChipGroup title="范围" value={archived ? "archived" : duplicates === "only" ? "dup" : ""}
+                onChange={(v) => set({ archived: v === "archived" ? "1" : null, dup: v === "dup" ? "only" : null })}
+                options={[{ value: "archived", label: "只看已归档" }, { value: "dup", label: "只看重复物料", count: facets?.duplicates }]} />
             </Popover>
             {active.category && meta && <FilterTag onRemove={() => set({ category: null })}><CategoryGlyph code={active.category} size="xs" className="-ml-1.5 mr-0.5" />{meta.categories.find((c) => c.code === active.category)?.name}</FilterTag>}
             {active.review && <FilterTag onRemove={() => set({ review: null })}>分类待确认</FilterTag>}
@@ -105,6 +108,7 @@ export function MaterialsPage() {
             {active.pose && <FilterTag onRemove={() => set({ pose: null })}>pose {POSE.find((p) => p.value === active.pose)?.label}</FilterTag>}
             {active.manager && <FilterTag onRemove={() => set({ manager: null })}>管理人 {active.manager}</FilterTag>}
             {archived && <FilterTag onRemove={() => set({ archived: null })}>已归档</FilterTag>}
+            {duplicates === "only" && <FilterTag onRemove={() => set({ dup: null })}>重复物料</FilterTag>}
             <div className="ml-auto flex items-center gap-2">
               <span className="text-[12px] text-ink-3">排序</span>
               <Segmented size="sm" value={get("sort") || "code"} onChange={(v) => set({ sort: v === "code" ? null : v })} options={SORTS} />
@@ -123,14 +127,17 @@ export function MaterialsPage() {
               <tbody>
                 {isLoading && Array.from({ length: 10 }, (_, i) => <tr key={i}><td colSpan={7} className="px-4 py-2"><Skeleton className="h-10" /></td></tr>)}
                 {data?.items.map((m) => (
-                  <tr key={m.id} onClick={() => navigate(`/materials/${m.id}`)} className="group cursor-pointer border-b border-line/70 last:border-0 hover:bg-[#f8f6ef]">
+                  <tr key={m.id} onClick={() => navigate(`/materials/${m.duplicate_of?.id ?? m.id}`)}
+                    className={`group cursor-pointer border-b border-line/70 last:border-0 hover:bg-[#f8f6ef] ${m.duplicate_of ? "bg-sunken/30" : ""}`}>
                     <td className="py-2 pl-4">
                       <div className="flex items-center gap-3">
                         {m.photo ? <img src={m.photo} alt="" loading="lazy" className="size-10 shrink-0 rounded-lg object-cover ring-1 ring-line" />
                           : <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-sunken text-ink-3"><Package className="size-4" /></span>}
                         <div className="min-w-0">
-                          <div className="truncate text-[13.5px] font-medium group-hover:text-accent-ink">{m.name}
-                            {m.unsuitable && <Badge tone="rose" className="ml-2">不适用</Badge>}</div>
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className={`truncate text-[13.5px] font-medium group-hover:text-accent-ink ${m.duplicate_of ? "text-ink-2" : ""}`}>{m.name}</span>
+                            {m.unsuitable && <Badge tone="rose">不适用</Badge>}
+                            {m.duplicate_of && <span className="min-w-0 shrink"><DuplicateBadge of={m.duplicate_of} /></span>}</div>
                           <div className="truncate text-[12px] text-ink-3"><span className="font-mono">{m.code}</span>{m.spec ? ` · ${m.spec}` : ""}{m.memo ? ` · ${m.memo}` : ""}</div>
                         </div>
                       </div>
@@ -138,7 +145,7 @@ export function MaterialsPage() {
                     <td className="text-[12.5px]"><div className="flex items-center gap-1.5 text-ink-2"><CategoryGlyph code={m.category} size="xs" /><span className="truncate">{m.category_label}</span></div>
                       <div className="truncate pl-[24px] text-ink-3">{m.structure_label}</div></td>
                     <td><PoseBadge value={m.requires_pose} /></td>
-                    <td><PurchaseBadge status={m.purchase.status} /></td>
+                    <td>{m.duplicate_of ? <span className="text-[12px] text-ink-3">见 {m.duplicate_of.code}</span> : <PurchaseBadge status={m.purchase.status} />}</td>
                     <td className="num text-right text-[13px] text-ink-2">{m.task_count}</td>
                     <td className="truncate pl-6 text-[12.5px] text-ink-2">{m.manager || <span className="text-ink-3">—</span>}</td>
                     <td className="pr-3">{m.link && <Tip text={m.link}><a href={m.link} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}

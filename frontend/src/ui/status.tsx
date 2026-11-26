@@ -1,5 +1,6 @@
-import { AlertTriangle, CheckCircle2, Clock3, Package } from "lucide-react";
-import type { Collection, PurchaseStatus, TaskStatus } from "@/lib/types";
+import { AlertTriangle, ArrowUpRight, CheckCircle2, Clock3, Copy, Link2, Link2Off, Package } from "lucide-react";
+import { Link } from "react-router";
+import type { Collection, MaterialRef, PurchaseStatus, TaskLink, TaskStatus } from "@/lib/types";
 import { Badge, Tip, type Tone } from "./core";
 
 export const TASK_STATUS: Record<TaskStatus, { label: string; tone: Tone }> = {
@@ -49,6 +50,27 @@ export function PurchaseBadge({ status }: { status: PurchaseStatus }) {
     : status === "pending" ? <Clock3 className="size-3" />
     : status === "unsuitable" ? <AlertTriangle className="size-3" /> : <Package className="size-3" />;
   return <Badge tone={p.tone}>{icon}{p.label}</Badge>;
+}
+
+/** A duplicate material: says which material it reuses; one click opens that material. */
+export function DuplicateBadge({ of }: { of: MaterialRef }) {
+  return (
+    <Tip text={`与 ${of.code} ${of.name} 是同一款，已合并，采购和任务都记在 ${of.code} 上。点击查看`}>
+      <Link to={`/materials/${of.id}`} onClick={(e) => e.stopPropagation()}
+        className="inline-flex h-[22px] max-w-full items-center gap-1 rounded-full bg-accent-soft px-2 text-[12px] font-medium whitespace-nowrap text-accent-ink ring-1 ring-accent/25 ring-inset hover:bg-accent hover:text-white">
+        <Copy className="size-3 shrink-0" />重复 · 复用 <span className="font-mono">{of.code}</span>
+        <span className="truncate">{of.name}</span><ArrowUpRight className="size-3 shrink-0" />
+      </Link>
+    </Tip>
+  );
+}
+
+/** Whether any task uses a material. */
+export function TaskLinkBadge({ link }: { link: TaskLink }) {
+  const tone: Tone = link.state === "published" ? "emerald" : link.state === "reuse" ? "sky" : link.state === "unpublished" ? "amber" : "neutral";
+  const short = link.state === "published" ? `${link.tasks} 个已发布任务` : link.state === "reuse" ? "已发布·复用"
+    : link.state === "unpublished" ? `仅未发布任务 ${link.tasks}` : "无关联任务";
+  return <Tip text={link.label}><span><Badge tone={tone}>{link.state === "none" ? <Link2Off className="size-3" /> : <Link2 className="size-3" />}{short}</Badge></span></Tip>;
 }
 
 export function PoseBadge({ value }: { value: boolean | null }) {

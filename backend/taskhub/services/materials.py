@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from ..enums import CATEGORY_BY_CODE, FOOD_NOTICE, STRUCTURES
 from ..errors import AppError, invalid
-from ..models import (Material, MaterialAlias, MaterialDistinctPair, MaterialDraft, MaterialLink, Purchase,
+from ..models import (AuditLog, Material, MaterialAlias, MaterialDistinctPair, MaterialDraft, MaterialLink, Purchase,
                       PurchaseRequest, StoredFile, Task, TaskMaterial)
 from . import coverage
 from .common import audit, check_version, clean, get, like, norm, num
@@ -47,7 +47,8 @@ def summary(m: Material, cov: list | None = None, extra: dict | None = None) -> 
         "structure_label": STRUCTURES.get(m.structure, m.structure), "brand": m.brand, "spec": m.spec,
         "manager": m.manager, "memo": m.memo, "requires_pose": m.requires_pose, "reusable": m.reusable,
         "unsuitable": m.unsuitable, "unsuitable_reason": m.unsuitable_reason,
-        "archived": m.archived_at is not None, "merged_into_id": str(m.merged_into_id) if m.merged_into_id else None,
+        "archived": m.archived_at is not None and not m.merged_into_id,
+        "merged_into_id": str(m.merged_into_id) if m.merged_into_id else None,
         "purchase": {"status": status, "label": coverage.STATUS_LABELS.get(status, "无需求"),
                      "required": num(required) if cov else 0, "bought": num(bought) if cov else 0,
                      "outstanding": num(outstanding) if cov else 0},
@@ -58,9 +59,17 @@ def summary(m: Material, cov: list | None = None, extra: dict | None = None) -> 
 
 def query(db: Session, *, q: str = "", category: str | None = None, structure: str | None = None,
           manager: str | None = None, purchase: str | None = None, has_link: bool | None = None,
-          pose: str | None = None, archived: bool = False, review: bool = False, sort: str = "code"):
-    stmt = select(Material).where(Material.merged_into_id.is_(None))
-    stmt = stmt.where(Material.archived_at.is_not(None) if archived else Material.archived_at.is_(None))
+          pose: str | None = None, archived: bool = False, review: bool = False, sort: str = "code",
+          duplicates: str = ""):
+    """`duplicates`: "" hides materials merged into another one, "include" lists them too (they stay
+    visible, marked with what they reuse), "only" lists nothing else."""
+    if duplicates == "only":
+        stmt = select(Material).where(Material.merged_into_id.is_not(None))
+    elif duplicates == "include" and not archived:
+        stmt = select(Material).where(or_(Material.merged_into_id.is_not(None), Material.archived_at.is_(None)))
+    else:
+        stmt = select(Material).where(Material.merged_into_id.is_(None))
+        stmt = stmt.where(Material.archived_at.is_not(None) if archived else Material.archived_at.is_(None))
     if category:
         stmt = stmt.where(Material.category == category)
     if structure:
@@ -91,10 +100,11 @@ def query(db: Session, *, q: str = "", category: str | None = None, structure: s
 FACETS = ("category", "purchase", "structure", "pose", "manager")
 
 
-def facets(db: Session, *, q: str = "", archived: bool = False, review: bool = False, **active) -> dict:
+def facets(db: Session, *, q: str = "", archived: bool = False, review: bool = False, duplicates: str = "",
+           **active) -> dict:
     """Counts for every filter value. Each facet honours all *other* active filters, so the numbers
     always say how many rows clicking that value would show."""
-    base = query(db, q=q, archived=archived).order_by(None).subquery()
+    base = query(db, q=q, archived=archived, duplicates=duplicates).order_by(None).subquery()
     rows = db.execute(select(base.c.id, base.c.category, base.c.structure, base.c.manager, base.c.requires_pose,
                              base.c.category_review)).all()
     cov = coverage.by_material(db, {r.id for r in rows}) if rows else {}
@@ -118,7 +128,9 @@ def facets(db: Session, *, q: str = "", archived: bool = False, review: bool = F
         for f in FACETS:
             if not misses or misses == [f]:
                 out[f][v[f]] = out[f].get(v[f], 0) + 1
-    return {"total": total, "review": review_count, **out}
+    dup_count = db.scalar(select(func.count()).select_from(
+        query(db, q=q, duplicates="only").order_by(None).subquery()))
+    return {"total": total, "review": review_count, "duplicates": dup_count, **out}
 
 
 def page(db: Session, stmt, page_no: int, page_size: int, purchase: str | None = None) -> dict:
@@ -145,9 +157,20 @@ def page(db: Session, stmt, page_no: int, page_size: int, purchase: str | None =
     for f in db.scalars(select(StoredFile).where(StoredFile.material_id.in_(ids), StoredFile.kind == "photo",
                                                   StoredFile.deleted_at.is_(None)).order_by(StoredFile.created_at.desc())):
         photos.setdefault(f.material_id, f"/api/files/{f.id}?thumb=1")
+    reused = duplicate_targets(db, chosen)
     items = [summary(m, cov.get(m.id), {"task_count": usage.get(m.id, 0), "link": links.get(m.id),
-                                        "photo": photos.get(m.id)}) for m in chosen]
+                                        "photo": photos.get(m.id), "duplicate_of": reused.get(m.id)}) for m in chosen]
     return {"items": items, "total": total, "page": page_no, "page_size": page_size}
+
+
+def duplicate_targets(db: Session, rows) -> dict[UUID, dict]:
+    """For merged materials: the material each one now reuses (following chains of merges)."""
+    result = {}
+    for m in rows:
+        if m.merged_into_id:
+            t = resolve(db, m.id)
+            result[m.id] = {"id": str(t.id), "code": code(t), "name": t.name}
+    return result
 
 
 def detail(db: Session, material_id) -> dict:
@@ -156,8 +179,9 @@ def detail(db: Session, material_id) -> dict:
     links = [link_dict(link) for link in db.scalars(select(MaterialLink).where(MaterialLink.material_id == m.id)
                                                     .order_by(MaterialLink.archived_at.nulls_first(), MaterialLink.created_at))]
     aliases = [a.alias for a in db.scalars(select(MaterialAlias).where(MaterialAlias.material_id == m.id))]
-    merged = [{"id": str(x.id), "code": code(x), "name": x.name}
-              for x in db.scalars(select(Material).where(Material.merged_into_id == m.id))]
+    merged = [{"id": str(x.id), "code": code(x), "name": x.name, "spec": x.spec}
+              for x in db.scalars(select(Material).where(Material.merged_into_id == m.id).order_by(Material.code))]
+    requested = get(db, Material, material_id, "物料")
     photos = [{"id": str(f.id), "url": f"/api/files/{f.id}", "thumb": f"/api/files/{f.id}?thumb=1",
                "purchase_id": str(f.purchase_id) if f.purchase_id else None, "created_at": f.created_at,
                "name": f.original_name}
@@ -169,6 +193,8 @@ def detail(db: Session, material_id) -> dict:
         "photos": photos, "mesh_path": m.mesh_path, "reusable_note": m.reusable_note,
         "food_notice": FOOD_NOTICE if m.category == "food" else "", "usage_by_area": usage,
         "requested_id": str(material_id),
+        "requested": {"id": str(requested.id), "code": code(requested), "name": requested.name}
+        if requested.id != m.id else None,
     })
     return result
 
@@ -353,8 +379,12 @@ def merge(db: Session, source_id, target_id, actor: str) -> Material:
             db.add(MaterialAlias(material_id=target.id, alias=alias, alias_key=key))
             target_aliases.add(key)
     db.execute(delete(MaterialAlias).where(MaterialAlias.material_id == source.id))
+    moved = []
     for line in list(db.scalars(select(TaskMaterial).where(TaskMaterial.material_id == source.id))):
         existing = db.get(TaskMaterial, (line.task_id, target.id))
+        moved.append({"task_id": str(line.task_id), "quantity": str(line.quantity), "unit": line.unit,
+                      "position": line.position, "note": line.note, "reuse": line.reuse,
+                      "combined": bool(existing and existing.unit == line.unit)})
         if existing:
             if existing.unit == line.unit:
                 existing.quantity += line.quantity
@@ -373,9 +403,59 @@ def merge(db: Session, source_id, target_id, actor: str) -> Material:
     source.version += 1
     target.version += 1
     target.updated_at = now()
-    audit(db, "material", target.id, "merged", actor, source=str(source.id), source_name=source.name)
+    audit(db, "material", target.id, "merged", actor, source=str(source.id), source_name=source.name, lines=moved)
     db.flush()
     return target
+
+
+def unmerge(db: Session, material_id, actor: str, lines: list[dict] | None = None, note: str = "") -> Material:
+    """Undo a merge ("其实不是同一款"): the material becomes active again and the pair is never re-flagged.
+    Task lines go back only when the merge recorded which ones moved; otherwise they stay on the target
+    and the task owners re-pick the material."""
+    source = get(db, Material, material_id, "物料", lock=True)
+    if not source.merged_into_id:
+        raise invalid("该物料没有被合并，无需拆分。")
+    target = resolve(db, source.id)
+    record = db.scalar(select(AuditLog).where(AuditLog.entity == "material", AuditLog.entity_id == target.id,
+                                              AuditLog.action == "merged", AuditLog.data["source"].astext == str(source.id))
+                       .order_by(AuditLog.created_at.desc()).limit(1))
+    if lines is None:
+        lines = (record.data.get("lines") or []) if record else []
+    restored = restore_lines(db, source, target, lines)
+    source.merged_into_id = None
+    source.archived_at = None
+    source.version += 1
+    target.version += 1
+    target.updated_at = now()
+    db.execute(delete(MaterialAlias).where(MaterialAlias.material_id == target.id,
+                                           MaterialAlias.alias_key == norm(source.name)))
+    mark_distinct(db, source.id, target.id, actor)
+    audit(db, "material", source.id, "unmerged", actor, target=str(target.id), target_name=target.name,
+          restored_lines=restored, note=note)
+    db.flush()
+    return source
+
+
+def restore_lines(db: Session, source: Material, target: Material, lines: list[dict]) -> list[dict]:
+    """Move recorded task lines back from `target` to `source` (splitting a combined quantity)."""
+    from decimal import Decimal
+    restored = []
+    for item in lines:
+        task_id = UUID(item["task_id"])
+        line = db.get(TaskMaterial, (task_id, target.id))
+        if line is None or db.get(TaskMaterial, (task_id, source.id)):
+            continue
+        qty = Decimal(str(item.get("quantity") or 1))
+        if item.get("combined") and line.quantity > qty:
+            line.quantity -= qty
+            db.add(TaskMaterial(task_id=task_id, material_id=source.id, quantity=qty, unit=item.get("unit") or line.unit,
+                                position=item.get("position") or line.position, note=item.get("note") or "",
+                                reuse=bool(item.get("reuse"))))
+        else:
+            db.execute(update(TaskMaterial).where(TaskMaterial.task_id == task_id, TaskMaterial.material_id == target.id)
+                       .values(material_id=source.id))
+        restored.append({"task_id": str(task_id), "quantity": str(qty)})
+    return restored
 
 
 def suspected_duplicates(db: Session, limit: int = 100) -> list[dict]:

@@ -3,29 +3,110 @@ from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import or_, select, true
+from sqlalchemy.orm import Session, aliased
 
-from ..enums import DEFAULT_UNIT
+from ..enums import DEFAULT_UNIT, TASK_STATUSES
 from ..errors import invalid
-from ..models import Area, Material, MaterialLink, Purchase, PurchaseRequest, StoredFile
+from ..models import Area, Material, MaterialLink, Purchase, PurchaseRequest, StoredFile, Task, TaskMaterial
 from . import coverage
 from .common import audit, clean, get, norm, num
 from .materials import code as material_code
-from .materials import resolve, summary as material_summary
+from .materials import duplicate_targets, resolve, summary as material_summary
 
 
 def now():
     return datetime.now(timezone.utc)
 
 
-def overview(db: Session, area_id: UUID | None = None, status: str | None = None, q: str = "") -> dict:
-    """Materials that published tasks or manual requests need, with coverage, optionally per area."""
+def task_links(db: Session, material_ids) -> dict[UUID, dict]:
+    """Which tasks name each material, straight from task lines (a combo member counts as published
+    when its combo is). Unlike coverage this also sees unpublished and reuse-only tasks."""
+    combo = aliased(Task)
+    rows = db.execute(select(TaskMaterial.material_id, TaskMaterial.task_id, TaskMaterial.reuse, Task.status, combo.status)
+                      .join(Task, Task.id == TaskMaterial.task_id)
+                      .outerjoin(combo, combo.id == Task.combo_id)
+                      .where(TaskMaterial.material_id.in_(material_ids), Task.archived_at.is_(None),
+                             or_(combo.id.is_(None), combo.archived_at.is_(None))))
+    result: dict[UUID, dict] = {}
+    for mid, task_id, reuse, status, combo_status in rows:
+        r = result.setdefault(mid, {"published": set(), "reuse": set(), "other": {}})
+        if "published" in (status, combo_status):
+            (r["reuse"] if reuse else r["published"]).add(task_id)
+        else:
+            st = combo_status or status
+            r["other"].setdefault(st, set()).add(task_id)
+    return result
+
+
+def link_info(links: dict | None) -> dict:
+    """state: published | reuse (published tasks, but all reuse something on hand) | unpublished | none."""
+    if not links:
+        return {"state": "none", "label": "无关联任务", "tasks": 0}
+    if links["published"]:
+        return {"state": "published", "label": f"{len(links['published'])} 个已发布任务", "tasks": len(links["published"])}
+    if links["reuse"]:
+        return {"state": "reuse", "label": f"{len(links['reuse'])} 个已发布任务（复用已有，不计采购）", "tasks": len(links["reuse"])}
+    parts = [f"{TASK_STATUSES.get(st, st)} {len(ids)}" for st, ids in sorted(links["other"].items(), key=lambda x: -len(x[1]))]
+    return {"state": "unpublished", "label": "仅未发布任务：" + "、".join(parts),
+            "tasks": sum(len(ids) for ids in links["other"].values())}
+
+
+def _extras(db: Session, ids) -> tuple[dict, dict]:
+    links: dict[UUID, MaterialLink] = {}
+    for link in db.scalars(select(MaterialLink).where(MaterialLink.material_id.in_(ids), MaterialLink.archived_at.is_(None))
+                           .order_by(MaterialLink.created_at)):
+        if link.url and link.material_id not in links:
+            links[link.material_id] = link
+    photos = {}
+    for f in db.scalars(select(StoredFile).where(StoredFile.material_id.in_(ids), StoredFile.kind == "photo",
+                                                  StoredFile.deleted_at.is_(None)).order_by(StoredFile.created_at.desc())):
+        photos.setdefault(f.material_id, f"/api/files/{f.id}?thumb=1")
+    return links, photos
+
+
+def others(db: Session, cov: dict, q: str = "") -> list[dict]:
+    """Every material that is NOT on the purchase list: registered but needed by no published task,
+    plus duplicates (merged into another material, shown with what they reuse). Order: materials of
+    unpublished tasks, then materials of no task, then duplicates."""
+    rows = [m for m in db.scalars(select(Material).where(Material.id.not_in(cov) if cov else true(),
+                                                         or_(Material.archived_at.is_(None), Material.merged_into_id.is_not(None)))
+                                  .order_by(Material.code))]
+    key = norm(q)
+    if key:
+        rows = [m for m in rows if key in norm(m.name) or key in norm(m.spec) or key == norm(material_code(m))]
+    if not rows:
+        return []
+    ids = [m.id for m in rows]
+    tl = task_links(db, ids)
+    reused = duplicate_targets(db, rows)
+    links, photos = _extras(db, ids)
+    rank = {"reuse": 0, "unpublished": 1, "none": 2}
+    items = []
+    for m in rows:
+        info = link_info(tl.get(m.id))
+        link = links.get(m.id)
+        items.append(material_summary(m, None, {
+            "link": link.url if link else None, "link_spec": link.spec if link else "", "photo": photos.get(m.id),
+            "unit": DEFAULT_UNIT, "task_count": info["tasks"], "areas": [], "area_required": None, "extra": 0,
+            "task_link": info, "duplicate_of": reused.get(m.id),
+            "_rank": 3 if m.merged_into_id else rank[info["state"]]}))
+    items.sort(key=lambda x: (x.pop("_rank"), x["code"]))
+    return items
+
+
+def overview(db: Session, area_id: UUID | None = None, status: str | None = None, q: str = "",
+             include_others: bool = False) -> dict:
+    """Materials that published tasks or manual requests need, with coverage, optionally per area.
+    With `include_others` (and no area/status filter) every other material follows in `others`."""
     cov = coverage.by_material(db)
     if area_id:
         cov = {mid: entries for mid, entries in cov.items() if any(area_id in c.by_area for c in entries)}
+    rest = others(db, cov, q) if include_others and not area_id else []
+    extra_counts = {"unlinked": sum(1 for x in rest if not x["duplicate_of"]),
+                    "duplicate": sum(1 for x in rest if x["duplicate_of"])} if include_others and not area_id else {}
     if not cov:
-        return {"items": [], "counts": {}}
+        return {"items": [], "counts": extra_counts, "others": rest}
     materials = {m.id: m for m in db.scalars(select(Material).where(Material.id.in_(cov)))}
     areas = {a.id: a.name for a in db.scalars(select(Area))}
     links: dict[UUID, MaterialLink] = {}
@@ -38,6 +119,7 @@ def overview(db: Session, area_id: UUID | None = None, status: str | None = None
                                                   StoredFile.deleted_at.is_(None)).order_by(StoredFile.created_at.desc())):
         photos.setdefault(f.material_id, f"/api/files/{f.id}?thumb=1")
     key = norm(q)
+    tl = task_links(db, list(cov))
     items, counts = [], {}
     for mid, entries in cov.items():
         m = materials.get(mid)
@@ -63,10 +145,11 @@ def overview(db: Session, area_id: UUID | None = None, status: str | None = None
                             key=lambda x: x["name"]),
             "area_required": num(by_area.get(area_id, 0)) if area_id else None,
             "extra": num(sum((c.extra for c in entries), start=Decimal(0))),
+            "task_link": link_info(tl.get(mid)), "duplicate_of": None,
         }))
     order = {"unsuitable": 0, "pending": 1, "partial": 2, "covered": 3, "reuse": 4}
     items.sort(key=lambda x: (order.get(x["purchase"]["status"], 9), x["name"]))
-    return {"items": items, "counts": counts}
+    return {"items": items, "counts": counts | extra_counts, "others": rest}
 
 
 def area_summary(db: Session) -> list[dict]:

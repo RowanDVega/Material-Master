@@ -51,7 +51,14 @@ export interface MaterialSummary {
   purchase: { status: PurchaseStatus; label: string; required: number; bought: number; outstanding: number };
   version: number; updated_at: string;
   task_count?: number; link?: string | null; photo?: string | null; similarity?: number; exact?: boolean;
+  /** Set on a duplicate (merged) material: the material it reuses. */
+  duplicate_of?: MaterialRef | null;
+  task_link?: TaskLink;
 }
+
+export interface MaterialRef { id: string; code: string; name: string }
+/** published: needed by published tasks · reuse: published tasks only reuse it · unpublished: only draft/review/rejected tasks · none: no task */
+export interface TaskLink { state: "published" | "reuse" | "unpublished" | "none"; label: string; tasks: number }
 
 export interface Area {
   id: string; name: string; description: string; icon: string; archived: boolean;
@@ -71,7 +78,7 @@ export interface Meta {
 export interface Account { id: string; username: string }
 
 export interface MaterialFacets {
-  total: number; review: number;
+  total: number; review: number; duplicates?: number;
   category: Record<string, number>; purchase: Record<string, number>; structure: Record<string, number>;
   pose: Record<string, number>; manager: Record<string, number>;
 }
