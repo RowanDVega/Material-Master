@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Archive, ArchiveRestore, ArrowLeft, Boxes, CheckCircle2, Copy, Film, MoreHorizontal, Pencil, Recycle,
-  RotateCcw, Send, ShieldAlert, Star, Undo2, Upload, UserCheck, UserX } from "lucide-react";
+  RotateCcw, Send, ShieldAlert, Star, Undo2, Upload, UserCheck, UserX, Zap } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { dateTimeText, qty, relativeTime } from "@/lib/format";
 import { useAccount, useMeta, usePlaceIcons } from "@/lib/hooks";
@@ -52,6 +52,14 @@ export function TaskDetailPage() {
   const v = { expected_version: task.version };
   const item = [{ task_id: task.id, expected_version: task.version }];
   const publish = (on: boolean) => run(() => api.post("/api/tasks/publication", { published: on, tasks: item }), on ? "已正式发布" : "已撤回发布");
+  const STATUS_ZH: Record<string, string> = { draft: "草稿", in_review: "待审核", on_hold: "暂缓", rejected: "已退回", approved: "已通过" };
+  // 一键发布: any status (draft, in review, rejected, archived...) goes straight to published once a person is happy with it.
+  const canQuickPublish = task.status !== "published" && !task.combo && !(task.status === "approved" && !task.archived);
+  const quickPublish = async () => {
+    const r = await confirm({ title: `一键发布 ${task.code}？`, confirmText: "直接发布",
+      body: `当前状态是「${STATUS_ZH[task.status] ?? task.status}」${task.archived ? "（已归档）" : ""}。发布后进入采集和采购，跳过审核；审核中的记录会撤回${task.kind === "combo" ? "，成员任务一并改为已通过" : ""}。` });
+    if (r.ok) run(() => api.post("/api/tasks/publication", { published: true, force: true, tasks: item }), "已一键发布");
+  };
   const editPath = task.kind === "combo" ? `/tasks/${task.id}/combo` : `/tasks/${task.id}/edit`;
 
   const primary: ReactNode = task.archived ? null
@@ -86,6 +94,7 @@ export function TaskDetailPage() {
           </div>
           <div className="flex items-center gap-2">
             {!task.archived && <Button icon={<Pencil className="size-4" />} onClick={() => navigate(editPath)}>编辑</Button>}
+            {canQuickPublish && <Button variant={task.status === "rejected" || task.archived ? "primary" : undefined} icon={<Zap className="size-4" />} onClick={quickPublish}>一键发布</Button>}
             {primary}
             <Menu trigger={<Button variant="ghost" className="w-9 px-0" aria-label="更多"><MoreHorizontal className="size-4" /></Button>} items={[
               ...(task.status === "published" ? [{ label: "撤回发布", icon: <Undo2 />, onSelect: () => publish(false) }] : []),

@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, Archive, Boxes, Layers, ListChecks, Plus, Search, Send, Undo2, UserCheck, X } from "lucide-react";
+import { AlertTriangle, Archive, Boxes, Layers, ListChecks, Plus, Search, Send, Undo2, UserCheck, X, Zap } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { relativeTime } from "@/lib/format";
 import { useAreas, useDebounced, usePlaceIcons } from "@/lib/hooks";
@@ -225,13 +225,16 @@ function SelectionBar({ selected, onClear }: { selected: Map<string, TaskSummary
   const tasks = [...selected.values()];
   const items = tasks.map((t) => ({ task_id: t.id, expected_version: t.version }));
   const publishable = tasks.filter((t) => t.status === "approved" && !t.combo);
+  const quickPublishable = tasks.filter((t) => t.status !== "published" && !t.combo);
   const published = tasks.filter((t) => t.status === "published");
   const claimable = tasks.filter((t) => t.collection === "ready");
   const done = (message: string) => { toast.success(message); onClear(); client.invalidateQueries(); };
   const publish = useMutation({
-    mutationFn: (on: boolean) => api.post<{ count: number }>("/api/tasks/publication", {
-      published: on, tasks: (on ? publishable : published).map((t) => ({ task_id: t.id, expected_version: t.version })) }),
-    onSuccess: (r, on) => done(on ? `已发布 ${r.count} 个任务` : `已撤回 ${r.count} 个任务的发布`),
+    mutationFn: ({ on, force = false }: { on: boolean; force?: boolean }) => api.post<{ count: number }>("/api/tasks/publication", {
+      published: on, force,
+      tasks: (on ? (force ? quickPublishable : publishable) : published).map((t) => ({ task_id: t.id, expected_version: t.version })),
+    }),
+    onSuccess: (r, { on }) => done(on ? `已发布 ${r.count} 个任务` : `已撤回 ${r.count} 个任务的发布`),
     onError: (e) => toast.error(errorMessage(e)),
   });
   const claim = useMutation({
@@ -245,11 +248,18 @@ function SelectionBar({ selected, onClear }: { selected: Map<string, TaskSummary
     <div className="anim-pop fixed bottom-6 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-2xl border border-line bg-surface/95 py-2 pr-2 pl-4 shadow-[var(--shadow-pop)] backdrop-blur md:ml-[114px]">
       <span className="mr-2 text-[13px] text-ink-2">已选 <b className="num text-ink">{selected.size}</b> 项</span>
       <Button size="sm" variant="primary" icon={<Send className="size-3.5" />} disabled={!publishable.length}
-        loading={publish.isPending && publish.variables} onClick={() => publish.mutate(true)}>
+        loading={publish.isPending && !!publish.variables?.on && !publish.variables?.force}
+        onClick={() => publish.mutate({ on: true })}>
         发布{publishable.length ? ` ${publishable.length}` : ""}
       </Button>
+      <Button size="sm" icon={<Zap className="size-3.5" />} disabled={!quickPublishable.length}
+        loading={publish.isPending && !!publish.variables?.on && !!publish.variables?.force}
+        onClick={() => publish.mutate({ on: true, force: true })}>
+        一键发布{quickPublishable.length ? ` ${quickPublishable.length}` : ""}
+      </Button>
       <Button size="sm" icon={<Undo2 className="size-3.5" />} disabled={!published.length}
-        loading={publish.isPending && !publish.variables} onClick={() => publish.mutate(false)}>
+        loading={publish.isPending && !publish.variables?.on}
+        onClick={() => publish.mutate({ on: false })}>
         撤回发布{published.length ? ` ${published.length}` : ""}
       </Button>
       <Button size="sm" icon={<UserCheck className="size-3.5" />} disabled={!claimable.length} onClick={() => setClaimOpen(true)}>

@@ -110,8 +110,9 @@ def change_verdict(task_id: UUID, payload: dict = Body(...), db: Session = Depen
 
 @router.post("/publication")
 def publication(payload: dict = Body(...), db: Session = Depends(get_db), actor: str = Depends(get_actor)):
-    changed = writes.set_published(db, payload.get("tasks", []), payload.get("published", True), actor)
-    _done(db, "purchasing")
+    force = bool(payload.get("force", False))
+    changed = writes.set_published(db, payload.get("tasks", []), payload.get("published", True), actor, force=force)
+    _done(db, "reviews", "purchasing") if force else _done(db, "purchasing")
     return {"changed": [str(t.id) for t in changed], "count": len(changed)}
 
 

@@ -303,7 +303,7 @@ def set_archived(db: Session, task_id, archived: bool, expected_version: int | N
 
 # ── publishing ────────────────────────────────────────────────────────────────
 
-def set_published(db: Session, items: list[dict], publish: bool, actor: str) -> list[Task]:
+def set_published(db: Session, items: list[dict], publish: bool, actor: str, force: bool = False) -> list[Task]:
     """All-or-nothing: any invalid or outdated item rejects the whole batch."""
     if not items:
         raise invalid("请先选择任务。")
@@ -315,14 +315,38 @@ def set_published(db: Session, items: list[dict], publish: bool, actor: str) -> 
         if publish:
             if task.status == "published":
                 continue
-            if task.status != "approved" or task.archived_at or task.combo_id:
-                raise invalid(f"任务 {reads.code(task)} 不是可发布的已通过任务。", task_id=str(task.id))
-            if task.kind == "combo":
-                members = list(db.scalars(select(Task).where(Task.combo_id == task.id)))
-                if not members or any(m.status != "approved" for m in members):
-                    raise invalid(f"组合 {reads.code(task)} 的成员并非全部已通过。")
-            task.status = "published"
-            task_event(db, task.id, "published", actor)
+            if not force:
+                if task.status != "approved" or task.archived_at or task.combo_id:
+                    raise invalid(f"任务 {reads.code(task)} 不是可发布的已通过任务。", task_id=str(task.id))
+                if task.kind == "combo":
+                    members = list(db.scalars(select(Task).where(Task.combo_id == task.id)))
+                    if not members or any(m.status != "approved" for m in members):
+                        raise invalid(f"组合 {reads.code(task)} 的成员并非全部已通过。")
+                task.status = "published"
+                task_event(db, task.id, "published", actor)
+            else:
+                if task.combo_id:
+                    raise invalid(f"任务 {reads.code(task)} 属于组合任务，不能单独发布。", task_id=str(task.id))
+                if task.kind == "combo":
+                    members = list(db.scalars(select(Task).where(Task.combo_id == task.id).with_for_update()))
+                    if not members:
+                        raise invalid(f"组合 {reads.code(task)} 没有成员任务。", task_id=str(task.id))
+                    for m in members:
+                        if m.status in ("in_review", "on_hold"):
+                            close_open_review(db, m, "withdrawn")
+                        if m.status != "approved" or m.archived_at:
+                            m.status = "approved"
+                            m.archived_at = None
+                            m.version += 1
+                            m.updated_at = now()
+                if task.archived_at:
+                    task.archived_at = None
+                    task_event(db, task.id, "restored", actor, reason="一键发布")
+                if task.status in ("in_review", "on_hold"):
+                    close_open_review(db, task, "withdrawn")
+                prev_status = task.status
+                task.status = "published"
+                task_event(db, task.id, "published", actor, force=True, previous_status=prev_status, reason="一键发布")
         else:
             if task.status != "published":
                 continue
