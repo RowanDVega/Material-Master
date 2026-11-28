@@ -188,10 +188,18 @@ def detail(db: Session, material_id) -> dict:
               for f in db.scalars(select(StoredFile).where(StoredFile.material_id == m.id, StoredFile.kind == "photo",
                                                             StoredFile.deleted_at.is_(None)).order_by(StoredFile.created_at.desc()))]
     usage = [{"area_id": str(c_area), "required": num(q)} for c in cov for c_area, q in c.by_area.items()]
+    by_task: dict[str, dict] = {}  # what each task (and each combo, its members added up) uses of this material
+    for line, combo_id in db.execute(select(TaskMaterial, Task.combo_id).join(Task, Task.id == TaskMaterial.task_id)
+                                     .where(TaskMaterial.material_id == m.id)):
+        for tid in filter(None, (line.task_id, combo_id)):
+            u = by_task.setdefault(str(tid), {"quantity": 0, "unit": line.unit, "reuse": True})
+            u["quantity"] += num(line.quantity)
+            u["reuse"] = u["reuse"] and line.reuse
     result = summary(m, cov, {
         "notes": m.notes, "provenance": m.provenance, "aliases": aliases, "links": links, "merged": merged,
         "photos": photos, "mesh_path": m.mesh_path, "reusable_note": m.reusable_note,
         "food_notice": FOOD_NOTICE if m.category == "food" else "", "usage_by_area": usage,
+        "usage_by_task": by_task,
         "requested_id": str(material_id),
         "requested": {"id": str(requested.id), "code": code(requested), "name": requested.name}
         if requested.id != m.id else None,
@@ -384,10 +392,9 @@ def merge(db: Session, source_id, target_id, actor: str) -> Material:
         existing = db.get(TaskMaterial, (line.task_id, target.id))
         moved.append({"task_id": str(line.task_id), "quantity": str(line.quantity), "unit": line.unit,
                       "position": line.position, "note": line.note, "reuse": line.reuse,
-                      "combined": bool(existing and existing.unit == line.unit)})
-        if existing:
-            if existing.unit == line.unit:
-                existing.quantity += line.quantity
+                      "combined": existing is not None})
+        if existing:  # units are labels only: 件 and 条 of the same thing add up
+            existing.quantity += line.quantity
             db.delete(line)
         else:
             db.execute(update(TaskMaterial).where(TaskMaterial.task_id == line.task_id,

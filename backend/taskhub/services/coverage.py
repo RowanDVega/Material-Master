@@ -5,11 +5,14 @@ plus open manual extra requests. Nothing is materialised, so publishing, editing
 task can never leave stale purchase needs behind.
 
 RULE selects how task quantities turn into a purchase quantity:
-  "pool": items form one shared pool. Within an area, tasks add up; across areas the largest
-          area wins (an item serves every area). Outstanding = required − bought.
+  "pool": items form one shared pool that every task reuses, in any area. Tasks run one at a
+          time, so the need is the largest quantity any single task (a combo counts as one task,
+          its members' lines added up) uses at once. Outstanding = required − bought.
+Units are labels only: 件/条/块… of one material count as the same thing, so every material has a
+single entry, shown in the unit its task lines use most.
   "any":  the legacy behaviour: any valid purchase covers the material completely.
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal
 from uuid import UUID
@@ -27,16 +30,29 @@ ZERO = Decimal(0)
 class Coverage:
     material_id: UUID
     unit: str = "件"
-    by_area: dict[UUID, Decimal] = field(default_factory=dict)   # task demand per area
-    tasks: set[UUID] = field(default_factory=set)
+    by_task: dict[UUID, Decimal] = field(default_factory=dict)   # quantity each published task uses
+    task_area: dict[UUID, UUID] = field(default_factory=dict)
     extra: Decimal = ZERO                                          # open manual requests
     bought: Decimal = ZERO
     reusable: bool = False
     unsuitable: bool = False
 
     @property
+    def tasks(self) -> set[UUID]:
+        return set(self.by_task)
+
+    @property
+    def by_area(self) -> dict[UUID, Decimal]:
+        """Per area, the largest single-task quantity there (what that area alone would need)."""
+        result: dict[UUID, Decimal] = {}
+        for task, qty in self.by_task.items():
+            area = self.task_area[task]
+            result[area] = max(result.get(area, ZERO), qty)
+        return result
+
+    @property
     def required(self) -> Decimal:
-        task_need = max(self.by_area.values(), default=ZERO) if RULE == "pool" else sum(self.by_area.values(), ZERO)
+        task_need = max(self.by_task.values(), default=ZERO) if RULE == "pool" else sum(self.by_task.values(), ZERO)
         return task_need + self.extra
 
     @property
@@ -80,19 +96,24 @@ def demand_rows(db: Session, area_id: UUID | None = None):
 
 
 def compute(db: Session, material_ids: set[UUID] | None = None) -> dict[tuple[UUID, str], Coverage]:
-    result: dict[tuple[UUID, str], Coverage] = {}
+    """One Coverage per material, keyed (material_id, display unit)."""
+    by_mid: dict[UUID, Coverage] = {}
+    units: dict[UUID, Counter] = defaultdict(Counter)
 
     def entry(mid, unit) -> Coverage:
-        key = (mid, unit)
-        if key not in result:
-            result[key] = Coverage(mid, unit)
-        return result[key]
+        if mid not in by_mid:
+            by_mid[mid] = Coverage(mid, unit or "件")
+        return by_mid[mid]
 
     for mid, unit, area, task, qty in demand_rows(db):
         if material_ids is None or mid in material_ids:
             c = entry(mid, unit)
-            c.by_area[area] = c.by_area.get(area, ZERO) + qty
-            c.tasks.add(task)
+            c.by_task[task] = c.by_task.get(task, ZERO) + qty
+            c.task_area[task] = area
+            if unit:
+                units[mid][unit] += 1
+    for mid, counts in units.items():
+        by_mid[mid].unit = counts.most_common(1)[0][0]
     extra = select(PurchaseRequest.material_id, PurchaseRequest.unit, func.sum(PurchaseRequest.quantity)).where(
         PurchaseRequest.closed_at.is_(None)).group_by(PurchaseRequest.material_id, PurchaseRequest.unit)
     for mid, unit, qty in db.execute(extra):
@@ -103,6 +124,7 @@ def compute(db: Session, material_ids: set[UUID] | None = None) -> dict[tuple[UU
     for mid, unit, qty in db.execute(bought):
         if material_ids is None or mid in material_ids:
             entry(mid, unit).bought += qty
+    result = {(mid, c.unit): c for mid, c in by_mid.items()}
     if result:
         flags = db.execute(select(Material.id, Material.reusable, Material.unsuitable).where(
             Material.id.in_({mid for mid, _ in result}))).all()
@@ -120,7 +142,7 @@ def by_material(db: Session, material_ids: set[UUID] | None = None) -> dict[UUID
 
 
 def material_status(entries: list[Coverage] | None) -> str:
-    """Worst status across units; materials no published task needs are 'none'."""
+    """Status of the material's entry; materials no published task needs are 'none'."""
     if not entries:
         return "none"
     order = ["unsuitable", "pending", "partial", "covered", "reuse"]

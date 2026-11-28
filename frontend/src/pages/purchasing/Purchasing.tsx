@@ -88,7 +88,7 @@ export function PurchasingPage() {
             <table className="w-full table-fixed text-left">
               <thead><tr className="border-b border-line bg-[#f8f6ef] text-[12px] text-ink-3">
                 <th className="py-2.5 pl-4 font-medium">物料</th>
-                <th className="w-24 text-right font-medium">{area ? "本区需要" : "需要"}</th>
+                <th className="w-24 text-right font-medium">需要</th>
                 <th className="w-20 text-right font-medium">已购</th><th className="w-20 text-right font-medium">还缺</th>
                 <th className="w-48 pl-5 font-medium">状态</th><th className="w-48 font-medium">用于</th><th className="w-36" />
               </tr></thead>
@@ -144,7 +144,9 @@ function Row({ m, area, onBuy, tail }: { m: Item; area: string; onBuy: (m: Item)
           </div>
         </div>
       </td>
-      <td className="num text-right text-[13.5px]">{tail ? dash : <>{qty(area ? m.area_required : m.purchase.required)}<span className="ml-0.5 text-[12px] text-ink-3">{m.unit}</span></>}</td>
+      <td className="num text-right text-[13.5px]">{tail ? dash : <>{qty(m.purchase.required)}<span className="ml-0.5 text-[12px] text-ink-3">{m.unit}</span>
+        {area && m.area_required !== null && m.area_required !== m.purchase.required &&
+          <div className="text-[11.5px] font-normal text-ink-3" title="需求按所有区单个任务的最大用量计算，物料各区共用">本区 {qty(m.area_required)}</div>}</>}</td>
       <td className="num text-right text-[13.5px] text-ink-2">{tail && !m.purchase.bought ? dash : qty(m.purchase.bought)}</td>
       <td className={cx("num text-right text-[13.5px] font-semibold", m.purchase.outstanding > 0 ? "text-amber-700" : "text-ink-3")}>{tail ? dash : qty(m.purchase.outstanding)}</td>
       <td className="pl-5">{m.duplicate_of ? <DuplicateBadge of={m.duplicate_of} /> : tail && m.task_link ? <TaskLinkBadge link={m.task_link} /> : <PurchaseBadge status={m.purchase.status} />}</td>

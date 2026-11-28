@@ -124,14 +124,24 @@ def test_coverage_pool_rule(client, reviewer, app, seed):
         t = approve(client, rev, t["id"])
         client.post("/api/tasks/publication", json={"published": True, "tasks": [{"task_id": t["id"], "expected_version": t["version"]}]})
     overview = {i["id"]: i for i in client.get("/api/purchasing/overview").json()["items"]}
-    # scissors: a1 = 2+1 = 3, a2 = 2 → required max = 3
-    assert overview[m_scissors]["purchase"]["required"] == 3
-    assert overview[m_scissors]["purchase"]["outstanding"] == 3
+    # scissors: tasks use 2, 1 and 2 (two areas); items are reused across tasks → required = 2
+    assert overview[m_scissors]["purchase"]["required"] == 2
+    assert overview[m_scissors]["purchase"]["outstanding"] == 2
+    assert {a["required"] for a in overview[m_scissors]["areas"]} == {2}
     assert overview[m_rag]["purchase"]["status"] == "reuse"
+    # units are labels only: 3 个 in one task and 1 件 in another are one material needing 3
+    t = client.post("/api/tasks", json=task_payload(seed, area="a2", materials=[
+        {"material_id": m_cup, "quantity": 3, "unit": "个"}])).json()
+    t = approve(client, rev, t["id"])
+    client.post("/api/tasks/publication", json={"published": True, "tasks": [{"task_id": t["id"], "expected_version": t["version"]}]})
+    cup = {i["id"]: i for i in client.get("/api/purchasing/overview").json()["items"]}[m_cup]
+    assert cup["purchase"]["required"] == 3 and cup["unit"] in ("个", "件")
+    add_purchase(app, m_cup, 3)
+    assert client.get(f"/api/materials/{m_cup}").json()["purchase"]["status"] == "covered"
     assert m_stapler not in overview  # reuse row adds no demand
-    add_purchase(app, m_scissors, 2)
+    add_purchase(app, m_scissors, 1)
     s = client.get(f"/api/materials/{m_scissors}").json()["purchase"]
-    assert s["bought"] == 2 and s["outstanding"] == 1 and s["status"] == "partial"
+    assert s["bought"] == 1 and s["outstanding"] == 1 and s["status"] == "partial"
     add_purchase(app, m_scissors, 1)
     assert client.get(f"/api/materials/{m_scissors}").json()["purchase"]["status"] == "covered"
 

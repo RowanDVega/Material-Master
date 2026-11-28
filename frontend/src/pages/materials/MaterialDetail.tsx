@@ -21,6 +21,8 @@ interface MaterialFull extends MaterialSummary {
   notes: string; provenance: string; aliases: string[]; links: LinkRow[]; merged: { id: string; code: string; name: string; spec?: string }[];
   photos: { id: string; url: string; thumb: string; purchase_id: string | null; created_at: string; name: string }[];
   mesh_path: string; reusable_note: string; food_notice: string; requested_id: string;
+  /** Quantity each task uses (a combo: its members added up). */
+  usage_by_task: Record<string, { quantity: number; unit: string; reuse: boolean }>;
   /** Set when the page was opened through a duplicate that was merged into this material. */
   requested?: MaterialRef | null;
 }
@@ -199,6 +201,9 @@ export function MaterialDetailPage() {
                   <span className="font-mono text-[11.5px] text-ink-3">{t.code}</span>
                   <span className="min-w-0 flex-1 truncate text-[13.5px]">{t.name_zh}</span>
                   {t.combo && <Badge tone="violet">{t.combo.code}</Badge>}
+                  {m.usage_by_task?.[t.id] && <span className="num shrink-0 text-[13px] font-medium">
+                    ×{m.usage_by_task[t.id].quantity}<span className="ml-0.5 text-[12px] font-normal text-ink-3">{m.usage_by_task[t.id].unit}</span>
+                    {m.usage_by_task[t.id].reuse && <span className="ml-1 text-[11.5px] font-normal text-ink-3">复用</span>}</span>}
                   <span className="text-[12px] text-ink-3">{t.area?.name}</span>
                   <TaskStatusBadge status={t.status} />
                 </Link>
@@ -247,7 +252,7 @@ export function MaterialDetailPage() {
                 ))}
               </div>
             )}
-            <p className="text-[11.5px] leading-relaxed text-ink-3">需要量 = 已发布任务的用量（同区相加、各区取最大）+ 单独加入的数量。没有任务的物料也可以直接加入采购清单。</p>
+            <p className="text-[11.5px] leading-relaxed text-ink-3">需要量 = 已发布任务中单个任务一次用到的最大数量（物料在各任务、各区之间复用）+ 单独加入的数量。没有任务的物料也可以直接加入采购清单。</p>
           </Card>
           <Card className="divide-y divide-line text-[13px]">
             <Row label="管理人">{m.manager || "—"}</Row>

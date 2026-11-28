@@ -132,11 +132,12 @@ def steps_of(db: Session, task: Task) -> list[dict]:
 
 
 def material_lines(task: Task, ctx: Context) -> list[dict]:
-    """Task materials with purchase status. A combo adds up equal material+unit across members."""
+    """Task materials with purchase status. A combo adds up a material across members (units are
+    labels only, so 件 and 条 of one material add up too; the first line's unit is shown)."""
     merged: dict[tuple, dict] = {}
     for line in ctx.task_lines(task):
         m = ctx.materials[line.material_id]
-        key = (line.material_id, line.unit)
+        key = line.material_id
         if key in merged:
             merged[key]["quantity"] += num(line.quantity)
             continue
