@@ -43,10 +43,29 @@ def record(payload: dict = Body(...), db: Session = Depends(get_db), actor: str 
     return {"id": str(p.id)}
 
 
+@router.patch("/purchases/{purchase_id}")
+def edit(purchase_id: UUID, payload: dict = Body(...), db: Session = Depends(get_db), actor: str = Depends(get_actor)):
+    svc.edit(db, purchase_id, payload, actor)
+    _done(db)
+    return {"ok": True}
+
+
+@router.get("/purchases/{purchase_id}/history")
+def history(purchase_id: UUID, db: Session = Depends(get_db)):
+    return svc.history(db, purchase_id)
+
+
 @router.post("/purchases/{purchase_id}/void")
 def void(purchase_id: UUID, payload: dict = Body(default={}), db: Session = Depends(get_db),
          actor: str = Depends(get_actor)):
     svc.void(db, purchase_id, payload.get("reason", ""), actor)
+    _done(db)
+    return {"ok": True}
+
+
+@router.post("/materials/{material_id}/owner")
+def set_owner(material_id: UUID, payload: dict = Body(...), db: Session = Depends(get_db), actor: str = Depends(get_actor)):
+    svc.set_owner(db, material_id, payload.get("area_id"), payload.get("reason", ""), actor)
     _done(db)
     return {"ok": True}
 

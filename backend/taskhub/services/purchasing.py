@@ -3,12 +3,12 @@ from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
-from sqlalchemy import or_, select, true
+from sqlalchemy import func, or_, select, true
 from sqlalchemy.orm import Session, aliased
 
 from ..enums import DEFAULT_UNIT, TASK_STATUSES
 from ..errors import invalid
-from ..models import Area, Material, MaterialLink, Purchase, PurchaseRequest, StoredFile, Task, TaskMaterial
+from ..models import Area, AuditLog, Material, MaterialLink, Purchase, PurchaseRequest, StoredFile, Task, TaskMaterial
 from . import coverage
 from .common import audit, clean, get, norm, num
 from .materials import code as material_code
@@ -52,6 +52,13 @@ def link_info(links: dict | None) -> dict:
             "tasks": sum(len(ids) for ids in links["other"].values())}
 
 
+def _with_instance_photo(db: Session, ids) -> set:
+    """Materials with a 实例照片 (a photo of the real object; 示范照片 from shops do not count)."""
+    return set(db.scalars(select(StoredFile.material_id).where(
+        StoredFile.material_id.in_(ids), StoredFile.kind == "photo", StoredFile.role == "instance",
+        StoredFile.deleted_at.is_(None))))
+
+
 def _extras(db: Session, ids) -> tuple[dict, dict]:
     links: dict[UUID, MaterialLink] = {}
     for link in db.scalars(select(MaterialLink).where(MaterialLink.material_id.in_(ids), MaterialLink.archived_at.is_(None))
@@ -81,6 +88,7 @@ def others(db: Session, cov: dict, q: str = "") -> list[dict]:
     tl = task_links(db, ids)
     reused = duplicate_targets(db, rows)
     links, photos = _extras(db, ids)
+    real = _with_instance_photo(db, ids)
     rank = {"reuse": 0, "unpublished": 1, "none": 2}
     items = []
     for m in rows:
@@ -88,10 +96,11 @@ def others(db: Session, cov: dict, q: str = "") -> list[dict]:
         link = links.get(m.id)
         items.append(material_summary(m, None, {
             "link": link.url if link else None, "link_spec": link.spec if link else "", "photo": photos.get(m.id),
+            "has_instance_photo": m.id in real, "notes": m.notes,
             "unit": DEFAULT_UNIT, "task_count": info["tasks"], "areas": [], "area_required": None, "extra": 0,
             "task_link": info, "duplicate_of": reused.get(m.id),
             "_rank": 3 if m.merged_into_id else rank[info["state"]]}))
-    items.sort(key=lambda x: (x.pop("_rank"), x["code"]))
+    items.sort(key=lambda x: (x.pop("_rank"), 1 if x.get("link") else 0, x["code"]))
     return items
 
 
@@ -118,8 +127,10 @@ def overview(db: Session, area_id: UUID | None = None, status: str | None = None
     for f in db.scalars(select(StoredFile).where(StoredFile.material_id.in_(cov), StoredFile.kind == "photo",
                                                   StoredFile.deleted_at.is_(None)).order_by(StoredFile.created_at.desc())):
         photos.setdefault(f.material_id, f"/api/files/{f.id}?thumb=1")
+    real = _with_instance_photo(db, list(cov))
     key = norm(q)
     tl = task_links(db, list(cov))
+    owner = coverage.owners(db, cov)
     items, counts = [], {}
     for mid, entries in cov.items():
         m = materials.get(mid)
@@ -138,7 +149,7 @@ def overview(db: Session, area_id: UUID | None = None, status: str | None = None
         link = links.get(mid)
         items.append(material_summary(m, entries, {
             "link": link.url if link else None, "link_spec": link.spec if link else "",
-            "photo": photos.get(mid),
+            "photo": photos.get(mid), "has_instance_photo": mid in real, "notes": m.notes,
             "unit": entries[0].unit if len(entries) == 1 else "、".join(c.unit for c in entries),
             "task_count": len(set().union(*(c.tasks for c in entries))),
             "areas": sorted(({"id": str(a), "name": areas.get(a, "?"), "required": num(q)} for a, q in by_area.items()),
@@ -146,23 +157,41 @@ def overview(db: Session, area_id: UUID | None = None, status: str | None = None
             "area_required": num(by_area.get(area_id, 0)) if area_id else None,
             "extra": num(sum((c.extra for c in entries), start=Decimal(0))),
             "task_link": link_info(tl.get(mid)), "duplicate_of": None,
+            "owner_area": {"id": str(owner[mid]), "name": areas.get(owner[mid], "?")} if owner.get(mid) else None,
         }))
-    order = {"unsuitable": 0, "pending": 1, "partial": 2, "covered": 3, "reuse": 4}
-    items.sort(key=lambda x: (order.get(x["purchase"]["status"], 9), x["name"]))
+    order = {"unsuitable": 0, "pending": 1, "partial": 2, "ordering": 3, "covered": 4, "reuse": 5}
+    items.sort(key=lambda x: (order.get(x["purchase"]["status"], 9), 1 if x.get("link") else 0, x["name"]))
     return {"items": items, "counts": counts | extra_counts, "others": rest}
 
 
 def area_summary(db: Session) -> list[dict]:
     cov = coverage.by_material(db)
+    owner = coverage.owners(db, cov)
     result = []
     for area in db.scalars(select(Area).where(Area.archived_at.is_(None)).order_by(Area.position, Area.name)):
         mids = [mid for mid, entries in cov.items() if any(area.id in c.by_area for c in entries)]
-        statuses = [coverage.material_status(cov[mid]) for mid in mids]
-        result.append({"id": str(area.id), "name": area.name, "materials": len(mids),
+        owned = [mid for mid in mids if owner.get(mid) == area.id]  # shared materials count only where they are bought
+        statuses = [coverage.material_status(cov[mid]) for mid in owned]
+        result.append({"id": str(area.id), "name": area.name, "materials": len(mids), "owned_elsewhere": len(mids) - len(owned),
                        "pending": statuses.count("pending"), "partial": statuses.count("partial"),
+                       "ordering": statuses.count("ordering"),
                        "covered": statuses.count("covered") + statuses.count("reuse"),
                        "unsuitable": statuses.count("unsuitable")})
     return result
+
+
+def set_owner(db: Session, material_id, area_id, reason: str, actor: str) -> Material:
+    """Hand a shared material's purchase to another area by hand. Kept like an automatic assignment."""
+    m = resolve(db, material_id)
+    area = get(db, Area, area_id, "场景区")
+    if not any(area.id in c.by_area for c in coverage.by_material(db, {m.id}).get(m.id, [])):
+        raise invalid("只能归属到有已发布任务用到这个物料的场景区。")
+    if m.purchase_area_id != area.id:
+        old = m.purchase_area_id
+        m.purchase_area_id = area.id
+        audit(db, "material", m.id, "purchase_area_assigned", actor,
+              **{"from": str(old) if old else None, "to": str(area.id), "manual": True, "reason": clean(reason)[:2000]})
+    return m
 
 
 def _quantity(value) -> Decimal:
@@ -213,6 +242,9 @@ def purchases(db: Session, material_id: UUID | None = None, limit: int = 200) ->
     areas = {a.id: a.name for a in db.scalars(select(Area))}
     names = {m.id: (m.name, material_code(m)) for m in db.scalars(select(Material).where(
         Material.id.in_({p.material_id for p in rows})))}
+    edits = dict(db.execute(select(AuditLog.entity_id, func.count()).where(
+        AuditLog.entity == "purchase", AuditLog.action == "purchase_edited",
+        AuditLog.entity_id.in_([p.id for p in rows])).group_by(AuditLog.entity_id)).all())
     photos: dict[UUID, list] = {}
     for f in db.scalars(select(StoredFile).where(StoredFile.purchase_id.in_([p.id for p in rows]),
                                                   StoredFile.deleted_at.is_(None))):
@@ -222,8 +254,65 @@ def purchases(db: Session, material_id: UUID | None = None, limit: int = 200) ->
              "material_code": names[p.material_id][1], "area": {"id": str(p.area_id), "name": areas.get(p.area_id)}
              if p.area_id else None, "quantity": num(p.quantity), "unit": p.unit, "purchased_on": p.purchased_on,
              "note": p.note, "source": p.source, "actor": p.actor, "voided": p.voided_at is not None,
-             "void_reason": p.void_reason, "photos": photos.get(p.id, []), "created_at": p.created_at}
+             "void_reason": p.void_reason, "photos": photos.get(p.id, []), "created_at": p.created_at,
+             "edits": edits.get(p.id, 0)}
             for p in rows]
+
+
+EDIT_LABELS = {"quantity": "数量", "unit": "单位", "purchased_on": "采购日期", "area": "场景区", "note": "备注"}
+
+
+def _editable(p: Purchase, areas: dict) -> dict[str, str]:
+    return {"quantity": str(num(p.quantity)), "unit": p.unit, "purchased_on": p.purchased_on.isoformat(),
+            "area": areas.get(p.area_id, "") if p.area_id else "", "note": p.note}
+
+
+def edit(db: Session, purchase_id, payload: dict, actor: str) -> Purchase:
+    """Change a recorded purchase. The record stays the same row; every change is kept in its history."""
+    p = get(db, Purchase, purchase_id, "采购记录", lock=True)
+    if p.voided_at:
+        raise invalid("已作废的采购记录不能修改。")
+    areas = {a.id: a.name for a in db.scalars(select(Area))}
+    before = _editable(p, areas)
+    if "quantity" in payload:
+        p.quantity = _quantity(payload["quantity"])
+    if "unit" in payload:
+        p.unit = clean(payload["unit"])[:20] or DEFAULT_UNIT
+    if "purchased_on" in payload:
+        try:
+            p.purchased_on = date.fromisoformat(str(payload["purchased_on"]))
+        except ValueError:
+            raise invalid("采购日期格式应为 YYYY-MM-DD。") from None
+    if "area_id" in payload:
+        p.area_id = get(db, Area, payload["area_id"], "场景区").id if payload["area_id"] else None
+    if "note" in payload:
+        p.note = clean(payload["note"])[:5000]
+    after = _editable(p, areas)
+    changes = {k: [before[k], after[k]] for k in before if before[k] != after[k]}
+    if changes:
+        reason = clean(payload.get("reason"))[:2000]
+        audit(db, "purchase", p.id, "purchase_edited", actor, changes=changes, reason=reason)
+        audit(db, "material", p.material_id, "purchase_edited", actor, purchase=str(p.id), changes=changes, reason=reason)
+        db.flush()
+    return p
+
+
+def history(db: Session, purchase_id) -> dict:
+    """Creation, each edit (field: before → after) and voiding of one purchase record, oldest first."""
+    p = get(db, Purchase, purchase_id, "采购记录")
+    events = [{"action": "created", "actor": p.actor, "at": p.created_at, "source": p.source}]
+    for log in db.scalars(select(AuditLog).where(AuditLog.entity == "purchase", AuditLog.entity_id == p.id,
+                                                 AuditLog.action == "purchase_edited").order_by(AuditLog.created_at, AuditLog.id)):
+        changes = log.data.get("changes", {})
+        events.append({"action": "edited", "actor": log.actor, "at": log.created_at, "reason": log.data.get("reason", ""),
+                       "changes": [{"field": k, "label": EDIT_LABELS.get(k, k), "before": v[0], "after": v[1]}
+                                   for k, v in changes.items()]})
+    if p.voided_at:
+        voider = next((log.actor for log in db.scalars(select(AuditLog).where(
+            AuditLog.entity == "material", AuditLog.entity_id == p.material_id, AuditLog.action == "purchase_voided"))
+            if log.data.get("purchase") == str(p.id)), "")
+        events.append({"action": "voided", "actor": voider, "at": p.voided_at, "reason": p.void_reason})
+    return {"id": str(p.id), "events": events}
 
 
 def add_request(db: Session, payload: dict, actor: str) -> PurchaseRequest:

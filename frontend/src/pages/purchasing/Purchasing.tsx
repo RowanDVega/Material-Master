@@ -1,25 +1,54 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, replaceEqualDeep, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Download, ExternalLink, FileSpreadsheet, Package, Plus, Search, ShoppingCart, Upload } from "lucide-react";
+import { Download, ExternalLink, FileSpreadsheet, ImagePlus, Image as ImageIcon, Link2, Package, Plus, Search, ShoppingCart, Upload } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { dateText, qty } from "@/lib/format";
 import { useDebounced, usePlaceIcons } from "@/lib/hooks";
 import type { MaterialSummary } from "@/lib/types";
 import { Page, PageHeader } from "@/shell/Shell";
-import { Badge, Button, Card, Checkbox, cx, Empty, Input, Segmented, Skeleton, Tip } from "@/ui/core";
-import { Dialog } from "@/ui/overlay";
+import { Badge, Button, Card, Checkbox, cx, Empty, Input, Segmented, Skeleton, Textarea, Tip } from "@/ui/core";
+import { Dialog, useConfirm } from "@/ui/overlay";
 import { DuplicateBadge, PurchaseBadge, TaskLinkBadge } from "@/ui/status";
 import { PlaceGlyph } from "@/ui/glyphs";
 import { RecordPurchaseDialog, type PurchaseTarget } from "./RecordPurchaseDialog";
 import { AddToListDialog } from "./AddToListDialog";
+import { PurchaseRecordActions } from "./PurchaseRecord";
+import { OwnerAreaButton } from "./OwnerArea";
+import { PhotoConfirmation, readPhoto, type PhotoIntent, type PhotoUploadOptions } from "./MaterialPhotos";
 
 interface AreaRow { id: string; name: string; materials: number; pending: number; partial: number; covered: number; unsuitable: number }
-interface Item extends MaterialSummary { link: string | null; link_spec: string; photo: string | null; unit: string; task_count: number;
-  areas: { id: string; name: string; required: number }[]; area_required: number | null; extra: number }
+interface Item extends MaterialSummary { link: string | null; link_spec: string; photo: string | null; notes: string; unit: string; task_count: number;
+  areas: { id: string; name: string; required: number }[]; area_required: number | null; extra: number;
+  /** The area this material is bought for; other areas using it reuse it and leave it off their lists. */
+  owner_area: { id: string; name: string } | null }
+interface PurchaseOverview { items: Item[]; counts: Record<string, number>; others: Item[] }
 interface PurchaseRow { id: string; material_id: string; material_name: string; material_code: string; quantity: number; unit: string;
-  purchased_on: string; note: string; source: string; voided: boolean; area: { name: string } | null; photos: { id: string; thumb: string; url: string }[] }
+  purchased_on: string; note: string; source: string; voided: boolean; area: { id?: string; name: string } | null; edits?: number; photos: { id: string; thumb: string; url: string }[] }
+
+function keepDisplayedOrder(previous: Item[], incoming: Item[]) {
+  const byId = new Map(incoming.map((item) => [item.id, item]));
+  const result: Item[] = [];
+  for (const old of previous) {
+    const item = byId.get(old.id);
+    if (item) {
+      result.push(item);
+      byId.delete(old.id);
+    }
+  }
+  return result.concat([...byId.values()]);
+}
+
+function shareOverview(previous: unknown, incoming: unknown): PurchaseOverview {
+  const old = previous as PurchaseOverview | undefined;
+  const next = incoming as PurchaseOverview;
+  if (!old) return next;
+  // Keep the order of rows already displayed; still accept every new field and changes in membership.
+  return replaceEqualDeep(old, {
+    ...next, items: keepDisplayedOrder(old.items, next.items), others: keepDisplayedOrder(old.others, next.others),
+  });
+}
 
 export function PurchasingPage() {
   const [params, setParams] = useSearchParams();
@@ -31,6 +60,12 @@ export function PurchasingPage() {
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
+  const [history, setHistory] = useState<Item | null>(null);
+  const [photo, setPhoto] = useState<{ material: Item; file: File; intent: PhotoIntent } | null>(null);
+  const photoInput = useRef<HTMLInputElement>(null);
+  const photoTarget = useRef<{ material: Item; intent: PhotoIntent } | null>(null);
+  const client = useQueryClient();
+  const confirm = useConfirm();
   const set = (patch: Record<string, string | null>) => {
     const next = new URLSearchParams(params);
     for (const [k, v] of Object.entries(patch)) v ? next.set(k, v) : next.delete(k);
@@ -43,7 +78,8 @@ export function PurchasingPage() {
   const withOthers = (view === "todo" || view === "unlinked") && !area;
   const { data, isLoading } = useQuery({
     queryKey: ["purchasing", "overview", area, status, query, withOthers], enabled: view !== "records", placeholderData: keepPreviousData,
-    queryFn: () => api.get<{ items: Item[]; counts: Record<string, number>; others: Item[] }>("/api/purchasing/overview",
+    structuralSharing: shareOverview,
+    queryFn: () => api.get<PurchaseOverview>("/api/purchasing/overview",
       { area_id: area, status, q: query, include_others: withOthers || undefined }),
   });
   const items = view === "unlinked" ? [] : (data?.items ?? []).filter((i) => view !== "todo" || i.purchase.status === "pending" || i.purchase.status === "partial");
@@ -52,11 +88,62 @@ export function PurchasingPage() {
   const duplicates = others.filter((o) => o.duplicate_of);
   const counts = data?.counts ?? {};
   const buyRow = (m: Item) => setBuy({ id: m.id, name: m.name, code: m.code, outstanding: m.purchase.outstanding, unit: m.unit, areaId: area || undefined });
+  const refresh = () => client.invalidateQueries({ queryKey: ["purchasing"] });
+  const updateStatus = useMutation({
+    mutationFn: ({ m, changes }: { m: Item; changes: object }) =>
+      api.patch(`/api/materials/${m.id}`, { ...changes, expected_version: m.version }),
+    onSuccess: () => { toast.success("采购状态已更新"); void refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  async function changeStatus(m: Item, status: "ordering" | "normal" | "reuse" | "unsuitable") {
+    if (status === "ordering") {
+      updateStatus.mutate({ m, changes: { ordering: true, reusable: false, reusable_note: "", unsuitable: false, unsuitable_reason: "" } });
+      return;
+    }
+    if (status === "normal") {
+      updateStatus.mutate({ m, changes: { ordering: false, reusable: false, reusable_note: "", unsuitable: false, unsuitable_reason: "" } });
+      return;
+    }
+    const unsuitable = status === "unsuitable";
+    const result = await confirm({
+      title: unsuitable ? "标记为不适用" : "标记为复用已有",
+      body: unsuitable ? "使用该物料的已发布任务将无法领取，直到更换物料。" : "该物料将不再计入待采购数量。",
+      danger: unsuitable,
+      reason: { label: unsuitable ? "原因" : "复用说明（选填）", required: unsuitable },
+    });
+    if (!result.ok) return;
+    updateStatus.mutate({ m, changes: unsuitable
+      ? { ordering: false, unsuitable: true, unsuitable_reason: result.reason }
+      : { ordering: false, reusable: true, reusable_note: result.reason, unsuitable: false, unsuitable_reason: "" } });
+  }
+  const upload = useMutation({
+    mutationFn: ({ material, file, link, linkId, mode }: { material: Item; file: File } & PhotoUploadOptions) => {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("overwrite_material_id", material.id);
+      form.append("mode", mode);
+      if (link?.trim()) form.append("link", link.trim());
+      if (linkId) form.append("link_id", linkId);
+      return api.post("/api/materials/photo-registrations", form);
+    },
+    onSuccess: (_, vars) => {
+      setPhoto(null);
+      toast.success(
+        vars.mode === "supplement" ? "已补充照片"
+          : vars.mode === "overwrite" ? "已覆盖图片和链接"
+          : "已追加一组"
+      );
+      void refresh();
+    },
+  });
+  const choosePhoto = (m: Item, intent: PhotoIntent) => { photoTarget.current = { material: m, intent }; photoInput.current?.click(); };
+  const actions = { onBuy: buyRow, onHistory: setHistory, onStatus: changeStatus, onPhoto: choosePhoto };
 
   return (
     <>
       <PageHeader title="采购" subtitle="根据已发布的任务自动算出要买什么：同一区的用量相加，各区共用物料，按用量最多的区备货。"
         actions={<>
+          <Link className="rounded-lg border border-line bg-surface px-3 py-2 text-[13.5px] font-medium hover:border-line-strong" to="/material-photos">物料拍照</Link>
           <Button icon={<Plus className="size-4" />} onClick={() => setAddOpen(true)}>加入物料</Button>
           <Button icon={<Upload className="size-4" />} onClick={() => setImportOpen(true)}>上传采购表</Button>
           <Button variant="primary" icon={<Download className="size-4" />} onClick={() => setExportOpen(true)}>导出采购表</Button>
@@ -70,6 +157,7 @@ export function PurchasingPage() {
         <div className="flex flex-wrap items-center gap-2">
           <Segmented value={view} onChange={(v) => set({ view: v === "todo" ? null : v })} options={[
             { value: "todo", label: "需要采购", count: (counts.pending ?? 0) + (counts.partial ?? 0) },
+            { value: "ordering", label: "采购中", count: counts.ordering ?? 0 },
             { value: "covered", label: "已备齐", count: counts.covered ?? 0 },
             { value: "reuse", label: "复用已有", count: counts.reuse ?? 0 },
             { value: "unsuitable", label: "不适用", count: counts.unsuitable ?? 0 },
@@ -84,24 +172,24 @@ export function PurchasingPage() {
           )}
         </div>
         {view === "records" ? <Records /> : (
-          <div className="card overflow-hidden">
-            <table className="w-full table-fixed text-left">
+          <div className="card overflow-x-auto">
+            <table className="w-full min-w-[1130px] table-fixed text-left">
               <thead><tr className="border-b border-line bg-[#f8f6ef] text-[12px] text-ink-3">
                 <th className="py-2.5 pl-4 font-medium">物料</th>
                 <th className="w-24 text-right font-medium">需要</th>
                 <th className="w-20 text-right font-medium">已购</th><th className="w-20 text-right font-medium">还缺</th>
-                <th className="w-48 pl-5 font-medium">状态</th><th className="w-48 font-medium">用于</th><th className="w-36" />
+                <th className="w-44 pl-4 font-medium">状态</th><th className="w-32 pl-2 font-medium">用于</th><th className="w-[325px] pr-4 text-right font-medium">快捷编辑</th>
               </tr></thead>
               <tbody>
                 {isLoading && Array.from({ length: 8 }, (_, i) => <tr key={i}><td colSpan={7} className="px-4 py-2"><Skeleton className="h-10" /></td></tr>)}
-                {items.map((m) => <Row key={m.id} m={m} area={area} onBuy={buyRow} />)}
+                {items.map((m) => <Row key={m.id} m={m} area={area} {...actions} />)}
                 {withOthers && !isLoading && others.length > 0 && <>
                   {unlinked.length > 0 && <TailHeader title={`没有已发布任务的物料 · ${unlinked.length} 个`}
                     hint="不计入上面的采购数量，也不会导出到采购表。之前买过的可以直接“记录采购”；排序：未发布任务的物料在前，无任何任务的在后。" />}
-                  {unlinked.map((m) => <Row key={m.id} m={m} area={area} onBuy={buyRow} tail />)}
+                  {unlinked.map((m) => <Row key={m.id} m={m} area={area} {...actions} tail />)}
                   {duplicates.length > 0 && <TailHeader title={`重复物料 · ${duplicates.length} 个`}
                     hint="和另一款物料是同一款，采购和任务都记在被复用的那款上。点“复用 Mxxxx”查看；如果判断错了，可在被复用物料的详情页拆分恢复。" />}
-                  {duplicates.map((m) => <Row key={m.id} m={m} area={area} onBuy={buyRow} tail />)}
+                  {duplicates.map((m) => <Row key={m.id} m={m} area={area} {...actions} tail />)}
                 </>}
               </tbody>
             </table>
@@ -111,6 +199,16 @@ export function PurchasingPage() {
         )}
       </Page>
       <RecordPurchaseDialog target={buy} onOpenChange={(o) => !o && setBuy(null)} />
+      {history && <PurchaseHistory material={history} onClose={() => setHistory(null)} />}
+      <input ref={photoInput} type="file" accept="image/*,.heic,.heif" hidden onChange={(e) => {
+        const file = readPhoto(e);
+        if (file && photoTarget.current) { upload.reset(); setPhoto({ material: photoTarget.current.material, intent: photoTarget.current.intent, file }); }
+      }} />
+      {photo && <PhotoConfirmation draft={photo} pending={upload.isPending} pendingMode={upload.variables?.mode}
+        error={upload.isError ? errorMessage(upload.error) : undefined}
+        onCancel={() => { if (!upload.isPending) { upload.reset(); setPhoto(null); } }}
+        onRetake={(e) => { const file = readPhoto(e); if (file) { upload.reset(); setPhoto({ ...photo, file }); } }}
+        onConfirm={(opts) => upload.mutate({ ...photo, ...opts })} />}
       <ExportDialog open={exportOpen} onOpenChange={setExportOpen} areas={areas ?? []} initial={area} />
       <ImportDialog open={importOpen} onOpenChange={setImportOpen} />
       <AddToListDialog open={addOpen} onOpenChange={setAddOpen} />
@@ -129,7 +227,10 @@ function TailHeader({ title, hint }: { title: string; hint: string }) {
   );
 }
 
-function Row({ m, area, onBuy, tail }: { m: Item; area: string; onBuy: (m: Item) => void; tail?: boolean }) {
+function Row({ m, area, onBuy, onHistory, onStatus, onPhoto, tail }: {
+  m: Item; area: string; tail?: boolean; onBuy: (m: Item) => void; onHistory: (m: Item) => void;
+  onStatus: (m: Item, status: "ordering" | "normal" | "reuse" | "unsuitable") => void; onPhoto: (m: Item, intent: PhotoIntent) => void;
+}) {
   const dash = <span className="text-ink-3">—</span>;
   return (
     <tr className={cx("border-b border-line/70 last:border-0 hover:bg-[#f8f6ef]", m.duplicate_of && "opacity-80")}>
@@ -149,24 +250,167 @@ function Row({ m, area, onBuy, tail }: { m: Item; area: string; onBuy: (m: Item)
           <div className="text-[11.5px] font-normal text-ink-3" title="需求按所有区单个任务的最大用量计算，物料各区共用">本区 {qty(m.area_required)}</div>}</>}</td>
       <td className="num text-right text-[13.5px] text-ink-2">{tail && !m.purchase.bought ? dash : qty(m.purchase.bought)}</td>
       <td className={cx("num text-right text-[13.5px] font-semibold", m.purchase.outstanding > 0 ? "text-amber-700" : "text-ink-3")}>{tail ? dash : qty(m.purchase.outstanding)}</td>
-      <td className="pl-5">{m.duplicate_of ? <DuplicateBadge of={m.duplicate_of} /> : tail && m.task_link ? <TaskLinkBadge link={m.task_link} /> : <PurchaseBadge status={m.purchase.status} />}</td>
-      <td className="text-[12px] text-ink-3">
+      <td className="py-2 pl-4 pr-2">
+        {m.duplicate_of ? <DuplicateBadge of={m.duplicate_of} /> : <>
+          <div className="flex flex-wrap gap-1">
+            {tail && m.task_link && <TaskLinkBadge link={m.task_link} />}
+            {(!tail || m.purchase.status !== "none") && <PurchaseBadge status={m.purchase.status} />}
+            {!tail && m.owner_area && m.areas.length > 1 && <OwnerAreaButton m={m} area={area} />}
+          </div>
+          <div className="mt-1 flex flex-wrap gap-1">
+            <Badge tone={m.link ? "sky" : "neutral"}><Link2 className="size-3" />{m.link ? "有链接" : "无链接"}</Badge>
+            <Badge tone={m.photo ? "emerald" : "neutral"}><ImageIcon className="size-3" />{m.photo ? "有照片" : "无照片"}</Badge>
+          </div>
+        </>}
+      </td>
+      <td className="pl-2 text-[12px] text-ink-3">
         {tail ? <span className="line-clamp-2">{m.duplicate_of ? `与 ${m.duplicate_of.code} ${m.duplicate_of.name} 是同一款` : m.task_link?.label}</span> : (
-          <Tip text={<div>{m.areas.map((a) => <div key={a.id}>{a.name}：{qty(a.required)}</div>)}{m.extra ? <div>单独加入：{qty(m.extra)}</div> : null}</div>}>
+          <Tip text={<div>{m.areas.map((a) => <div key={a.id}>{a.name}：{qty(a.required)}{m.areas.length > 1 && m.owner_area?.id === a.id ? "（归属此区购买）" : ""}</div>)}{m.extra ? <div>单独加入：{qty(m.extra)}</div> : null}</div>}>
             <span>{m.task_count ? `${m.task_count} 个任务 · ${m.areas.length} 个区` : ""}
               {m.extra ? <span className={m.task_count ? "ml-1" : ""}>{m.task_count ? "+ " : ""}单独加入 <span className="num">{qty(m.extra)}</span></span> : null}</span>
           </Tip>
         )}
       </td>
-      <td className="pr-4 text-right">
-        <div className="flex items-center justify-end gap-1">
-          {m.link && <Tip text={m.link_spec || m.link}><a href={m.link} target="_blank" rel="noreferrer"
-            className="grid size-8 place-items-center rounded-lg text-ink-3 hover:bg-sunken hover:text-accent"><ExternalLink className="size-4" /></a></Tip>}
-          {!m.duplicate_of && <Button size="sm" variant={m.purchase.outstanding > 0 ? "secondary" : "ghost"} icon={<ShoppingCart className="size-3.5" />}
-            onClick={() => onBuy(m)}>记录采购</Button>}
-        </div>
+      <td className="px-2 py-2 pr-4">
+        {!m.duplicate_of && <>
+          <QuickFields material={m} />
+          <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1">
+            {(() => { const href = m.link?.match(/https?:\/\/\S+/)?.[0]; return href ? <Tip text={m.link_spec || m.link}><a href={href} target="_blank" rel="noreferrer" aria-label="打开购买链接"
+              className="grid size-7 place-items-center rounded-lg text-ink-3 hover:bg-sunken hover:text-accent"><ExternalLink className="size-3.5" /></a></Tip> : null; })()}
+            <Button size="sm" variant="ghost" icon={<ImagePlus className="size-3.5" />} onClick={() => onPhoto(m, "supplement")}>补照片</Button>
+            <Button size="sm" variant="ghost" onClick={() => onPhoto(m, "pair")}>追加/覆盖</Button>
+            <Button size="sm" variant={m.purchase.outstanding > 0 ? "secondary" : "ghost"} icon={<ShoppingCart className="size-3.5" />}
+              onClick={() => onBuy(m)}>记录采购</Button>
+          </div>
+          <div className="mt-1 flex flex-wrap items-center justify-end gap-1">
+            {m.purchase.status !== "ordering" && m.purchase.status !== "covered" && (
+              <Button size="sm" variant="ghost" onClick={() => onStatus(m, "ordering")}>采购中</Button>
+            )}
+            {(!m.reusable || m.unsuitable) && (
+              <Button size="sm" variant="ghost" onClick={() => onStatus(m, "reuse")}>复用已有</Button>
+            )}
+            {!m.unsuitable && (
+              <Button size="sm" variant="ghost" className="text-rose-700 hover:bg-rose-50 hover:text-rose-800" onClick={() => onStatus(m, "unsuitable")}>不适用</Button>
+            )}
+            {(m.ordering || m.reusable || m.unsuitable) && (
+              <Button size="sm" variant="ghost" onClick={() => onStatus(m, "normal")}>恢复正常</Button>
+            )}
+            <Button size="sm" variant="ghost" onClick={() => onHistory(m)}>记录</Button>
+          </div>
+        </>}
       </td>
     </tr>
+  );
+}
+
+interface MaterialLink {
+  id: string; url: string; kind: "online" | "offline"; shop: string; spec: string; notes: string; archived: boolean;
+}
+
+function QuickFields({ material: m }: { material: Item }) {
+  const [link, setLink] = useState<{ value: string; original: string } | null>(null);
+  const [notes, setNotes] = useState<{ value: string; version: number } | null>(null);
+  const client = useQueryClient();
+  const confirm = useConfirm();
+  const url = m.link ?? "";
+  const note = m.notes ?? "";
+  const patchCache = (patch: Partial<Item>) => {
+    const apply = (list: Item[]) => list.map((item) => (item.id === m.id ? { ...item, ...patch } : item));
+    client.setQueriesData<PurchaseOverview>({ queryKey: ["purchasing", "overview"] }, (old) =>
+      old ? { ...old, items: apply(old.items), others: apply(old.others) } : old);
+  };
+  const save = useMutation({
+    mutationFn: async (field: "link" | "notes"): Promise<Partial<Item>> => {
+      const path = `/api/materials/${m.id}`;
+      if (field === "notes" && notes) {
+        const updated = await api.patch<{ notes?: string; version?: number }>(path, { notes: notes.value, expected_version: notes.version });
+        return { notes: updated.notes ?? notes.value, version: updated.version ?? (notes.version + 1) };
+      } else if (field === "link" && link) {
+        const detail = await api.get<{ id: string; archived: boolean; links: MaterialLink[] }>(path);
+        const active = detail.links.filter((v) => !v.archived && v.url);
+        const current = active[0];
+        if (detail.id !== m.id || detail.archived) {
+          throw new Error("物料状态已变化，请刷新后再试。");
+        }
+        const value = link.value.trim();
+        if (current) {
+          const { kind, shop, spec, notes: lnotes } = current;
+          await api.put(`${path}/links/${current.id}`, { kind, shop, spec, notes: lnotes, url: value || current.url, archived: !value });
+          return { link: value || active[1]?.url || null };
+        } else if (value) {
+          await api.post(`${path}/links`, { kind: "online", url: value });
+          return { link: value };
+        }
+      }
+      return {};
+    },
+    onSuccess: (patch, field) => {
+      patchCache(patch);
+      if (field === "link") setLink(null); else setNotes(null);
+      toast.success(field === "link" ? "购买链接已保存" : "物料备注已保存");
+    },
+    onError: (e) => { toast.error(errorMessage(e)); },
+  });
+  const saveLink = async () => {
+    if (!link?.value.trim() && link?.original) {
+      const result = await confirm({ title: "移除当前购买链接？", confirmText: "移除",
+        body: "只移除当前显示的这条链接。同一物料的其他购买链接会保留。", danger: true });
+      if (!result.ok) return;
+    }
+    save.mutate("link");
+  };
+  return (
+    <div className="space-y-1">
+      <form className="flex items-center gap-1" onSubmit={(e) => { e.preventDefault(); if (!save.isPending && link && link.value.trim() !== link.original) void saveLink(); }}>
+        <Input aria-label={`购买链接：${m.name}`} type="text" value={link?.value ?? url} maxLength={4000}
+          className="h-7 min-w-0 !text-[12.5px]" placeholder="粘贴购买链接" disabled={save.isPending}
+          onChange={(e) => setLink({ value: e.target.value, original: link?.original ?? url })}
+          onKeyDown={(e) => { if (e.key === "Escape") setLink(null); }} />
+        <Button type="submit" size="sm" aria-label={`保存购买链接：${m.name}`} loading={save.isPending && save.variables === "link"}
+          disabled={save.isPending || !link || link.value.trim() === link.original}>保存</Button>
+      </form>
+      <form className="flex items-center gap-1" onSubmit={(e) => { e.preventDefault(); if (!save.isPending && notes && notes.value !== note) save.mutate("notes"); }}>
+        <Textarea aria-label={`物料备注：${m.name}`} rows={1} value={notes?.value ?? note} maxLength={20000}
+          className="min-h-7 min-w-0 resize-none !py-1 !text-[12.5px]" placeholder="填写物料备注" disabled={save.isPending}
+          onChange={(e) => setNotes({ value: e.target.value, version: notes?.version ?? m.version })}
+          onKeyDown={(e) => { if (e.key === "Escape") setNotes(null); }} />
+        <Button type="submit" size="sm" aria-label={`保存物料备注：${m.name}`} loading={save.isPending && save.variables === "notes"}
+          disabled={save.isPending || !notes || notes.value === note}>保存</Button>
+      </form>
+    </div>
+  );
+}
+
+function PurchaseHistory({ material, onClose }: { material: Item; onClose: () => void }) {
+  const client = useQueryClient();
+  const confirm = useConfirm();
+  const query = useQuery({ queryKey: ["purchasing", "purchases", material.id],
+    queryFn: () => api.get<PurchaseRow[]>("/api/purchasing/purchases", { material_id: material.id }) });
+  const cancel = useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason: string }) => api.post(`/api/purchasing/purchases/${id}/void`, { reason }),
+    onSuccess: () => { toast.success("记录已作废，采购状态已重新计算"); void client.invalidateQueries({ queryKey: ["purchasing"] }); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o && !cancel.isPending) onClose(); }}
+      title="采购记录" description={`${material.code} · ${material.name}`}>
+      {query.isPending && <Skeleton className="h-16" />}
+      {query.isError && <p role="alert" className="text-sm text-rose-700">{errorMessage(query.error)}</p>}
+      {query.data?.length === 0 && <Empty title="还没有采购记录" />}
+      <div className="divide-y divide-line">
+        {query.data?.map((p) => <div key={p.id} className="flex items-center justify-between gap-2 py-2.5 text-[13px]">
+          <div><span className="font-medium">{qty(p.quantity)} {p.unit}</span><span className="ml-2 text-ink-3">{dateText(p.purchased_on)}</span>
+            {p.note && <p className="text-ink-3">{p.note}</p>}</div>
+          <div className="flex shrink-0 items-center gap-1"><PurchaseRecordActions p={p} title={`${material.code} · ${material.name}`} />
+          {p.voided ? <Badge tone="rose">已作废</Badge> :
+            <Button variant="danger" size="sm" disabled={cancel.isPending} onClick={async () => {
+              const result = await confirm({ title: "作废这笔采购？", confirmText: "作废记录", danger: true,
+                body: "作废后会重新计算已购数量。原记录和实物照片会保留。", reason: { label: "作废原因", required: true } });
+              if (result.ok) cancel.mutate({ id: p.id, reason: result.reason });
+            }}>作废</Button>}</div>
+        </div>)}
+      </div>
+    </Dialog>
   );
 }
 
@@ -195,6 +439,7 @@ function Records() {
           <div className="flex w-24 justify-end gap-1">{p.photos.slice(0, 3).map((ph) => <img key={ph.id} src={ph.thumb} alt="" className="size-7 rounded object-cover ring-1 ring-line" />)}</div>
           {p.source === "workbook" && <Badge>采购表</Badge>}
           {p.voided && <Badge tone="rose">已作废</Badge>}
+          <PurchaseRecordActions p={p} title={`${p.material_code} · ${p.material_name}`} />
         </div>
       ))}
     </Card>
@@ -221,7 +466,7 @@ function ExportDialog({ open, onOpenChange, areas, initial }: { open: boolean; o
   });
   return (
     <Dialog open={open} onOpenChange={onOpenChange} title="导出采购表" width={520}
-      description="每个场景区一张工作表，多个区共用的物料单独放在“共享物料”表。填写后上传即可入账。"
+      description="每个场景区一张工作表。多个区共用的物料只放在它归属的区（首次分配时单个任务用量最大的区，并列随机；分配后不再变动，别的区需要更多时由归属区多买），其他区的表里不再出现。填写后上传即可入账。"
       footer={<Button variant="primary" icon={<FileSpreadsheet className="size-4" />} disabled={!chosen.size} loading={download.isPending} onClick={() => download.mutate()}>下载 Excel</Button>}>
       <div className="mb-2 flex items-center justify-between text-[12.5px] text-ink-3">
         <span>选择场景区</span>

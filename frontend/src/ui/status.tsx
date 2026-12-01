@@ -39,6 +39,7 @@ export const PURCHASE: Record<PurchaseStatus, { label: string; tone: Tone }> = {
   none: { label: "无需求", tone: "neutral" },
   pending: { label: "待采购", tone: "amber" },
   partial: { label: "部分到货", tone: "sky" },
+  ordering: { label: "采购中", tone: "violet" },
   covered: { label: "已备齐", tone: "emerald" },
   reuse: { label: "复用已有", tone: "accent" },
   unsuitable: { label: "不适用", tone: "rose" },

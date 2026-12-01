@@ -1,5 +1,6 @@
 """File storage on the NAS: photos (with thumbnails, HEIC accepted) and task videos."""
 import io
+import logging
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +16,7 @@ try:
 except ImportError:  # HEIC stays unsupported if the optional codec is missing
     pass
 
+log = logging.getLogger(__name__)
 PHOTO_TYPES = {"JPEG": ("jpg", "image/jpeg"), "PNG": ("png", "image/png"), "WEBP": ("webp", "image/webp"),
                "HEIF": ("heic", "image/heic"), "GIF": ("gif", "image/gif")}
 VIDEO_TYPES = {".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".m4v": "video/mp4",
@@ -38,6 +40,16 @@ def thumb_path(root: Path, key: str) -> Path | None:
     return None
 
 
+def remove_photo(root: Path, key: str) -> None:
+    """Best-effort cleanup for a newly written photo whose registration did not commit."""
+    base = key.rsplit(".", 1)[0]
+    for path in (root / key, root / (base + ".thumb.jpg")):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            log.exception("Could not remove incomplete photo %s", path)
+
+
 def save_photo(root: Path, data: bytes) -> dict:
     if len(data) > MAX_PHOTO_BYTES:
         raise invalid("图片不能超过 20 MB。")
@@ -49,15 +61,19 @@ def save_photo(root: Path, data: bytes) -> dict:
             if image.width * image.height > MAX_PIXELS:
                 raise invalid("图片像素过大。")
             ext, mime = PHOTO_TYPES[kind]
-            key = _new_key(ext)
-            target = root / key
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
             thumb = ImageOps.exif_transpose(image).convert("RGB")
             thumb.thumbnail((THUMB_SIZE, THUMB_SIZE))
-            thumb.save(root / (key.rsplit(".", 1)[0] + ".thumb.jpg"), "JPEG", quality=82)
     except (UnidentifiedImageError, OSError):
         raise invalid("无法识别的图片文件。") from None
+    key = _new_key(ext)
+    target = root / key
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        thumb.save(root / (key.rsplit(".", 1)[0] + ".thumb.jpg"), "JPEG", quality=82)
+    except OSError:
+        remove_photo(root, key)
+        raise
     return {"storage_key": key, "mime": mime, "size": len(data), "has_thumb": True}
 
 

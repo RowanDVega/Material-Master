@@ -19,6 +19,7 @@ import { MaterialsPage } from "./pages/materials/Materials";
 import { MaterialDetailPage } from "./pages/materials/MaterialDetail";
 import { MaterialInboxPage } from "./pages/materials/MaterialInbox";
 import { PurchasingPage } from "./pages/purchasing/Purchasing";
+import { MaterialPhotosPage } from "./pages/purchasing/MaterialPhotos";
 
 const client = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 10_000 } },
@@ -28,6 +29,7 @@ const client = new QueryClient({
 const Placeholder = ({ title }: { title: string }) => <div className="p-10 text-ink-3">{title}</div>;
 
 const router = createBrowserRouter([
+  { path: "/material-photos", element: <MaterialPhotosPage /> },
   {
     element: <Shell />,
     children: [

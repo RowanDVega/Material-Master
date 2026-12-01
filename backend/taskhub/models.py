@@ -14,10 +14,10 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Identity, Index, Integer,
-    Numeric, Sequence, SmallInteger, String, Text, UniqueConstraint, text,
+    Numeric, Sequence, SmallInteger, String, Text, UniqueConstraint, select, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, column_property, mapped_column
 
 from .db import Base
 from .enums import CATEGORIES, REVIEW_STATUSES, STRUCTURES, TASK_STATUSES
@@ -113,6 +113,14 @@ class Material(Base):
     requires_pose: Mapped[bool | None] = mapped_column(Boolean)
     reusable: Mapped[bool] = mapped_column(Boolean, default=False)
     reusable_note: Mapped[str] = mapped_column(Text, default="")
+    ordering: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # The area this material is bought for (coverage.owners). Set once and kept, even when another
+    # area later needs more; only reassigned when the owner area no longer uses it at all.
+    purchase_area_id: Mapped[UUID | None] = mapped_column(ForeignKey("areas.id"))
+    photo_area_id: Mapped[UUID | None] = mapped_column(ForeignKey("areas.id"), index=True)
+    storage_box: Mapped[str | None] = mapped_column(Text)
+    storage_week: Mapped[int | None] = mapped_column(Integer)
+    parent_material_id: Mapped[UUID | None] = mapped_column(ForeignKey("materials.id"), index=True)
     unsuitable: Mapped[bool] = mapped_column(Boolean, default=False)
     unsuitable_reason: Mapped[str] = mapped_column(Text, default="")
     mesh_path: Mapped[str] = mapped_column(Text, default="")
@@ -121,6 +129,13 @@ class Material(Base):
     updated_at: Mapped[datetime] = mapped_column(Timestamp, default=utcnow, onupdate=utcnow)
     archived_at: Mapped[datetime | None] = mapped_column(Timestamp)
     version: Mapped[int] = mapped_column(Integer, default=1)
+
+
+_material_child = Material.__table__.alias("storage_child")
+Material.has_children = column_property(
+    select(_material_child.c.id).where(_material_child.c.parent_material_id == Material.id)
+    .correlate_except(_material_child).exists()
+)
 
 
 class MaterialAlias(Base):
@@ -310,10 +325,15 @@ class Purchase(Base):
 
 class StoredFile(Base):
     __tablename__ = "files"
-    __table_args__ = (CheckConstraint("kind IN ('photo','video')", name="file_kind_known"),)
+    __table_args__ = (CheckConstraint("kind IN ('photo','video')", name="file_kind_known"),
+                      CheckConstraint("role IN ('demo','instance')", name="file_role_known"))
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     kind: Mapped[str] = mapped_column(String(10), default="photo")
+    # Material photos: 'demo' 示范照片 (the product as sold, from its purchase link) or
+    # 'instance' 实例照片 (the real object, photographed at registration or arrival).
+    role: Mapped[str] = mapped_column(String(10), default="instance", server_default="instance")
     material_id: Mapped[UUID | None] = mapped_column(ForeignKey("materials.id"), index=True)
+    link_id: Mapped[UUID | None] = mapped_column(ForeignKey("material_links.id"), index=True)
     purchase_id: Mapped[UUID | None] = mapped_column(ForeignKey("purchases.id"), index=True)
     task_id: Mapped[UUID | None] = mapped_column(ForeignKey("tasks.id"), index=True)
     storage_key: Mapped[str] = mapped_column(Text, unique=True)

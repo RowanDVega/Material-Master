@@ -12,15 +12,16 @@ Units are labels only: 件/条/块… of one material count as the same thing, s
 single entry, shown in the unit its task lines use most.
   "any":  the legacy behaviour: any valid purchase covers the material completely.
 """
+import hashlib
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import Session, aliased
 
-from ..models import Material, Purchase, PurchaseRequest, Task, TaskMaterial
+from ..models import AuditLog, Material, Purchase, PurchaseRequest, Task, TaskMaterial
 
 RULE = "pool"
 ZERO = Decimal(0)
@@ -36,6 +37,7 @@ class Coverage:
     bought: Decimal = ZERO
     reusable: bool = False
     unsuitable: bool = False
+    ordering: bool = False
 
     @property
     def tasks(self) -> set[UUID]:
@@ -71,10 +73,12 @@ class Coverage:
             return "reuse"
         if self.outstanding <= 0:
             return "covered"
+        if self.ordering:
+            return "ordering"
         return "partial" if self.bought > 0 else "pending"
 
 
-STATUS_LABELS = {"covered": "已备齐", "partial": "部分到货", "pending": "待采购", "reuse": "复用已有", "unsuitable": "不适用"}
+STATUS_LABELS = {"covered": "已备齐", "ordering": "采购中", "partial": "部分到货", "pending": "待采购", "reuse": "复用已有", "unsuitable": "不适用"}
 
 
 def demand_rows(db: Session, area_id: UUID | None = None):
@@ -126,11 +130,51 @@ def compute(db: Session, material_ids: set[UUID] | None = None) -> dict[tuple[UU
             entry(mid, unit).bought += qty
     result = {(mid, c.unit): c for mid, c in by_mid.items()}
     if result:
-        flags = db.execute(select(Material.id, Material.reusable, Material.unsuitable).where(
+        flags = db.execute(select(Material.id, Material.reusable, Material.unsuitable, Material.ordering).where(
             Material.id.in_({mid for mid, _ in result}))).all()
-        by_id = {mid: (reusable, unsuitable) for mid, reusable, unsuitable in flags}
+        by_id = {mid: (reusable, unsuitable, ordering) for mid, reusable, unsuitable, ordering in flags}
         for (mid, _), c in result.items():
-            c.reusable, c.unsuitable = by_id.get(mid, (False, False))
+            c.reusable, c.unsuitable, c.ordering = by_id.get(mid, (False, False, False))
+    return result
+
+
+def owner_of(material_id: UUID, by_area: dict[UUID, Decimal]) -> UUID | None:
+    """The area a material is bought for (its purchase owner). A material shared by several areas is
+    bought once, for the area whose single task needs the most at once (when first assigned, see
+    `owners`); other areas reuse it and leave it out of their purchase lists. Ties are broken at random, but a stable random (a hash of
+    material and area), so the owner does not move between page loads."""
+    if not by_area:
+        return None
+    return min(by_area, key=lambda a: (-by_area[a], hashlib.md5(f"{material_id}:{a}".encode()).hexdigest()))
+
+
+def owners(db: Session, cov: dict[UUID, list[Coverage]]) -> dict[UUID, UUID | None]:
+    """Purchase owner area of each material. Once assigned it is stored on the material and kept:
+    if another area later needs more, the owner area simply has more to buy. It is only reassigned
+    when the owner area no longer uses the material at all. New assignments are saved in their own
+    transaction, so this is safe to call from read-only handlers."""
+    stored = dict(db.execute(select(Material.id, Material.purchase_area_id).where(Material.id.in_(list(cov)))).all()) if cov else {}
+    result: dict[UUID, UUID | None] = {}
+    changed: dict[UUID, tuple] = {}
+    for mid, entries in cov.items():
+        merged: dict[UUID, Decimal] = {}
+        for c in entries:
+            for a, q in c.by_area.items():
+                merged[a] = max(merged.get(a, ZERO), q)
+        keep = stored.get(mid)
+        if keep is not None and keep in merged:
+            result[mid] = keep
+            continue
+        result[mid] = owner_of(mid, merged)
+        if result[mid] is not None and result[mid] != keep:
+            changed[mid] = (keep, result[mid])
+    if changed:
+        with Session(bind=db.get_bind()) as s:
+            for mid, (old, new) in changed.items():
+                s.execute(update(Material).where(Material.id == mid).values(purchase_area_id=new))
+                s.add(AuditLog(entity="material", entity_id=mid, action="purchase_area_assigned", actor="system",
+                               data={"from": str(old) if old else None, "to": str(new)}))
+            s.commit()
     return result
 
 
@@ -145,5 +189,5 @@ def material_status(entries: list[Coverage] | None) -> str:
     """Status of the material's entry; materials no published task needs are 'none'."""
     if not entries:
         return "none"
-    order = ["unsuitable", "pending", "partial", "covered", "reuse"]
+    order = ["unsuitable", "pending", "partial", "ordering", "covered", "reuse"]
     return min((c.status for c in entries), key=order.index)

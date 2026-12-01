@@ -1,9 +1,11 @@
 """Excel purchase workbook: export what to buy, then import what was bought (with photos).
 
 Round trip:
-  export  → one sheet per selected area (materials only that area needs), “共享物料” for materials
-            several selected areas need, and “单独加入” for materials put on the list by hand with no
-            task needing them. Fill-in columns: 状态 / 实物照片 / 采购日期 / 实际数量 / 备注.
+  export  → one sheet per selected area. A material several areas use is bought once and listed only
+            under its owner area (coverage.owners: the area whose single task needs the most when first assigned, ties picked
+            at random; kept afterwards even if another area later needs more), so
+            the other areas' sheets leave it out. “单独加入” holds materials put on the list by hand
+            with no task needing them. Fill-in columns: 状态 / 实物照片 / 采购日期 / 实际数量 / 备注.
             A hidden “_meta” sheet maps row keys to material, unit, quantity and area.
   preview → parse and validate every row; nothing is written. Returns a hash of the parsed result.
   import  → re-parse, require the same hash and no errors, then write in one transaction.
@@ -79,14 +81,13 @@ def export(db: Session, area_ids: list[UUID]) -> tuple[bytes, str]:
     per_sheet: dict[UUID | str | None, list[tuple[coverage.Coverage, Decimal]]] = {a.id: [] for a in selected}
     per_sheet[None] = []
     per_sheet[MANUAL] = []
+    owner_by_mid = coverage.owners(db, {c.material_id: [c] for c in cov.values()})
     for c in cov.values():
         if c.outstanding <= 0 or c.unsuitable:
             continue
-        used = [a for a in c.by_area if a in areas]
-        if len(used) == 1:
-            per_sheet[used[0]].append((c, min(c.outstanding, c.by_area[used[0]] + c.extra)))
-        elif len(used) > 1:
-            per_sheet[None].append((c, c.outstanding))
+        owner = owner_by_mid.get(c.material_id)
+        if owner in areas:  # shared materials go to their owner area only; other areas leave them out
+            per_sheet[owner].append((c, c.outstanding))
         elif not c.by_area:  # no task needs it anywhere: it is on the list only because someone added it
             per_sheet[MANUAL].append((c, c.outstanding))
     mids = {c.material_id for rows in per_sheet.values() for c, _ in rows}

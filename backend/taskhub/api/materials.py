@@ -1,14 +1,24 @@
 """Materials catalogue."""
+from datetime import datetime, timezone
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Request
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
+from pydantic import BaseModel, Field
+from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import Session, aliased
 
 from ..deps import get_actor, get_db
+from ..errors import invalid
 from ..events import bus
+from ..models import Area, AuditLog, Material, MaterialLink, StoredFile, Task, TaskMaterial
+from ..services import files as storage
+from ..services.common import audit, check_version, get
 from ..services import materials as svc
 
 router = APIRouter(prefix="/api/materials", tags=["materials"])
+PHOTO_REGISTRATION = "photo_registered"
+PHOTO_AREA_REFRESH = "物料已改为按场景区归属，请刷新页面后重试。"
+PHOTO_PURCHASE_LINK_MESSAGE = "请先填写有效的购买链接（以 http:// 或 https:// 开头）。"
 
 
 def _done(db: Session):
@@ -90,6 +100,277 @@ def ai_compare(request: Request, payload: dict = Body(...), db: Session = Depend
     return [c | {"ai": by_id.get(c["id"])} for c in candidates]
 
 
+@router.get("/storage-boxes")
+def storage_boxes(request: Request, with_materials: bool = False, db: Session = Depends(get_db)):
+    options = request.app.state.settings.storage_boxes
+    if not with_materials:
+        return options
+    week = svc.current_storage_week()
+    by_box: dict[str, list[dict]] = {box: [] for box in options}
+    occupants = db.execute(select(Material.id, Material.code, Material.name, Material.storage_box).where(
+        Material.storage_week == week, Material.storage_box.in_(options),
+        Material.archived_at.is_(None), Material.merged_into_id.is_(None), ~Material.has_children
+    ).order_by(Material.code))
+    for ident, code, name, box in occupants:
+        by_box[box].append({"id": str(ident), "code": f"M{code:04d}", "name": name})
+    return {"week": week, "boxes": [{"code": box, "materials": by_box[box]} for box in options]}
+
+
+@router.get("/photo-registrations")
+def photo_registrations(q: str = "", page: int = 1, page_size: int = 40, area_id: UUID | None = None,
+                        include_all: bool = False, has_link: bool | None = None, db: Session = Depends(get_db)):
+    stmt = svc.query(db, q=q)
+    if has_link is not None:
+        linked = select(MaterialLink.material_id).where(MaterialLink.archived_at.is_(None), svc.PURCHASE_URL_FILTER)
+        stmt = stmt.where(Material.id.in_(linked) if has_link else Material.id.not_in(linked))
+    if area_id:
+        active_area = select(Area.id).where(Area.id == area_id, Area.archived_at.is_(None))
+        combo = aliased(Task)
+        used = (select(TaskMaterial.material_id).join(Task, Task.id == TaskMaterial.task_id)
+                .outerjoin(combo, combo.id == Task.combo_id)
+                .where(Task.archived_at.is_(None), combo.archived_at.is_(None),
+                       or_(Task.area_id.in_(active_area), combo.area_id.in_(active_area))))
+        stmt = stmt.where(or_(
+            Material.photo_area_id.in_(active_area),
+            and_(Material.photo_area_id.is_(None), Material.id.in_(used)),
+        ))
+    elif not include_all:
+        registered = select(AuditLog.entity_id).where(AuditLog.entity == "material", AuditLog.action == PHOTO_REGISTRATION)
+        stmt = stmt.where(Material.id.in_(registered), Material.photo_area_id.is_(None))
+    return svc.page(db, stmt, page, page_size, purchase_url_only=True)
+
+
+@router.post("/photo-registrations")
+def register_with_photo(request: Request, name: str = Form(""), file: UploadFile = File(...),
+                        link: str = Form(""), overwrite_material_id: str = Form(""),
+                        mode: str = Form("create"), link_id: str = Form(""), area_id: UUID | None = Form(None),
+                        require_purchase_link: bool = Form(False), scene_id: str = Form("", include_in_schema=False),
+                        storage_box: str | None = Form(None), storage_week: int | None = Form(None),
+                        requires_pose: bool | None = Form(None),
+                        db: Session = Depends(get_db), actor: str = Depends(get_actor)):
+    if scene_id:
+        raise invalid(PHOTO_AREA_REFRESH)
+    data = file.file.read(storage.MAX_PHOTO_BYTES + 1)
+    if not data:
+        raise invalid("请拍摄或选择物料照片。")
+    clean_link = link.strip()
+    target_id = overwrite_material_id.strip()
+    raw_link_id = link_id.strip()
+    effective_mode = mode.strip().lower()
+    if target_id and effective_mode not in ("supplement", "overwrite", "append"):
+        effective_mode = "overwrite"
+    settings = request.app.state.settings
+    root = settings.files_dir
+    box = svc.validate_storage_box(storage_box, settings.storage_boxes)
+    week = svc.current_storage_week() if box is not None else None
+    if week is not None:
+        svc.validate_storage_week(storage_week, week)
+
+    if target_id:
+        material = svc.resolve(db, target_id)
+        if box is not None or requires_pose is not None:
+            db.refresh(material, with_for_update=True)
+        if material.archived_at:
+            raise invalid("目标物料已归档，无法更新。")
+        if box is not None and material.has_children:
+            raise invalid("请为拆分出的每个子条目分别选择箱号。")
+        active_links = list(db.scalars(select(MaterialLink).where(
+            MaterialLink.material_id == material.id, MaterialLink.archived_at.is_(None)
+        ).order_by(MaterialLink.created_at.asc())))
+        if require_purchase_link:
+            if clean_link and effective_mode != "supplement":
+                if not svc.has_purchase_url(clean_link[:4000]):
+                    raise invalid(PHOTO_PURCHASE_LINK_MESSAGE)
+            else:
+                purchase_links = [item for item in active_links if svc.has_purchase_url(item.url)]
+                if not purchase_links:
+                    raise invalid(PHOTO_PURCHASE_LINK_MESSAGE)
+                if effective_mode == "supplement":
+                    active_links = purchase_links
+        explicit_link_id: UUID | None = None
+        if raw_link_id and raw_link_id != "__none__":
+            try:
+                parsed_lid = UUID(raw_link_id)
+            except ValueError:
+                raise invalid("指定的购买链接编号无效。")
+            if not any(ln.id == parsed_lid for ln in active_links):
+                raise invalid("指定的购买链接不存在或已归档。")
+            explicit_link_id = parsed_lid
+
+        validated_link = (
+            svc._validate_link({"kind": "online", "url": clean_link})
+            if (clean_link and effective_mode != "supplement") else None
+        )
+        meta = storage.save_photo(root, data)
+        try:
+            ts = datetime.now(timezone.utc)
+            replaced_photos = 0
+            new_link_id: UUID | None = None
+            if effective_mode == "supplement":
+                if raw_link_id == "__none__":
+                    new_link_id = None
+                elif explicit_link_id is not None:
+                    new_link_id = explicit_link_id
+                elif active_links:
+                    paired_ids = set(db.scalars(select(StoredFile.link_id).where(
+                        StoredFile.material_id == material.id,
+                        StoredFile.kind == "photo",
+                        StoredFile.role == "instance",
+                        StoredFile.deleted_at.is_(None),
+                        StoredFile.link_id.is_not(None),
+                    )))
+                    unpaired = [ln for ln in active_links if ln.id not in paired_ids]
+                    new_link_id = unpaired[0].id if unpaired else active_links[-1].id
+            else:
+                if effective_mode == "overwrite":
+                    old_photos = list(db.scalars(select(StoredFile).where(  # 实例照片 only; 示范照片 stay
+                        StoredFile.material_id == material.id, StoredFile.kind == "photo", StoredFile.role == "instance",
+                        StoredFile.deleted_at.is_(None))))
+                    for pf in old_photos:
+                        pf.deleted_at = ts
+                    replaced_photos = len(old_photos)
+                    if validated_link:
+                        for ln in active_links:
+                            ln.archived_at = ts
+                if validated_link:
+                    new_link = MaterialLink(material_id=material.id, **validated_link)
+                    db.add(new_link)
+                    db.flush()
+                    new_link_id = new_link.id
+                elif effective_mode == "overwrite":
+                    if explicit_link_id is not None:
+                        new_link_id = explicit_link_id
+                    elif len(active_links) == 1:
+                        new_link_id = active_links[0].id
+            db.add(StoredFile(kind="photo", material_id=material.id, link_id=new_link_id,
+                              original_name=(file.filename or "")[:300], **meta))
+            if box is not None:
+                material.storage_box = box
+                material.storage_week = week
+            if box is not None or requires_pose is not None:
+                material.requires_pose = bool(material.storage_box or requires_pose)
+            material.version += 1
+            material.updated_at = ts
+            action = {
+                "supplement": "photo_supplemented",
+                "append": "photo_appended",
+                "overwrite": "photo_overwritten",
+            }[effective_mode]
+            audit(db, "material", material.id, action, actor,
+                  replaced_photos=replaced_photos, link_saved=bool(validated_link),
+                  link_id=str(new_link_id) if new_link_id else None,
+                  storage_box=material.storage_box, storage_week=material.storage_week, requires_pose=material.requires_pose)
+            db.commit()
+        except Exception:
+            storage.remove_photo(root, meta["storage_key"])
+            raise
+        bus.publish("materials", "purchasing")
+        return svc.summary(material)
+
+    area_id = svc.validate_photo_area(db, area_id)
+    if (require_purchase_link or clean_link) and not svc.has_purchase_url(clean_link[:4000]):
+        raise invalid(PHOTO_PURCHASE_LINK_MESSAGE)
+    links = [{"kind": "online", "url": clean_link}] if clean_link else []
+    material = svc.create(db, {"name": name, "category": "other", "structure": "other", "links": links}, actor)
+    material.photo_area_id = area_id
+    material.storage_box = box
+    material.storage_week = week
+    material.requires_pose = bool(box or requires_pose)
+    material.category_review = True
+    first_link = db.scalar(select(MaterialLink).where(
+        MaterialLink.material_id == material.id, MaterialLink.archived_at.is_(None)).order_by(MaterialLink.created_at))
+    meta = storage.save_photo(root, data)
+    try:
+        db.add(StoredFile(kind="photo", material_id=material.id, link_id=first_link.id if first_link else None,
+                          original_name=(file.filename or "")[:300], **meta))
+        audit(db, "material", material.id, PHOTO_REGISTRATION, actor, area_id=area_id,
+              storage_box=box, storage_week=week, requires_pose=material.requires_pose)
+        db.commit()
+    except Exception:
+        storage.remove_photo(root, meta["storage_key"])
+        raise
+    bus.publish("materials", "purchasing")
+    return svc.summary(material)
+
+
+@router.post("/{material_id}/split")
+def split_material(material_id: UUID, request: Request, expected_version: int = Form(...),
+                   names: list[str] = Form(...), files: list[UploadFile] = File(...),
+                   db: Session = Depends(get_db), actor: str = Depends(get_actor)):
+    parent = get(db, Material, material_id, "物料", lock=True)
+    check_version(parent, expected_version)
+    if parent.archived_at or parent.merged_into_id or parent.parent_material_id or parent.has_children:
+        raise invalid("该物料当前无法拆分。")
+    if len(names) < 2 or len(names) != len(files) or any(not name.strip() for name in names):
+        raise invalid("请填写至少两个子条目，并为每个子条目提供名称和照片。")
+    root = request.app.state.settings.files_dir
+    keys = []
+    children = []
+    try:
+        for name, file in zip(names, files, strict=True):
+            image = file.file.read(storage.MAX_PHOTO_BYTES + 1)
+            if not image:
+                raise invalid("请为每个子条目拍摄或选择照片。")
+            child = svc.create(db, {"name": name, "category": "other", "structure": "other",
+                                    "requires_pose": False, "confirm_distinct": True}, actor)
+            child.parent_material_id = parent.id
+            child.photo_area_id = parent.photo_area_id
+            child.category_review = True
+            meta = storage.save_photo(root, image)
+            keys.append(meta["storage_key"])
+            db.add(StoredFile(kind="photo", material_id=child.id, original_name=(file.filename or "")[:300], **meta))
+            audit(db, "material", child.id, PHOTO_REGISTRATION, actor, parent_material_id=parent.id)
+            children.append(child)
+        parent.version += 1
+        audit(db, "material", parent.id, "split_children", actor, children=[str(child.id) for child in children])
+        db.commit()
+    except Exception:
+        db.rollback()
+        for key in keys:
+            storage.remove_photo(root, key)
+        raise
+    bus.publish("materials", "purchasing", "tasks")
+    return {"children": [svc.summary(child) for child in children]}
+
+
+class ChildBoxChoice(BaseModel):
+    id: UUID
+    storage_box: str
+    expected_version: int
+
+
+class ChildBoxes(BaseModel):
+    storage_week: int
+    boxes: list[ChildBoxChoice] = Field(min_length=1)
+
+
+@router.patch("/{material_id}/child-boxes")
+def assign_child_boxes(material_id: UUID, payload: ChildBoxes, request: Request,
+                       db: Session = Depends(get_db), actor: str = Depends(get_actor)):
+    parent = get(db, Material, material_id, "物料", lock=True)
+    if parent.archived_at or parent.merged_into_id:
+        raise invalid("该物料当前无法登记子条目箱号。")
+    children = svc.active_children(db, parent.id, lock=True)
+    choices = {choice.id: choice for choice in payload.boxes}
+    children_by_id = {child.id: child for child in children}
+    if len(choices) != len(payload.boxes) or not choices.keys() <= children_by_id.keys():
+        raise invalid("只能为该组合的子条目登记箱号，每项仅可提交一次。")
+    week = svc.current_storage_week()
+    svc.validate_storage_week(payload.storage_week, week)
+    options = request.app.state.settings.storage_boxes
+    for child_id, choice in choices.items():
+        child = children_by_id[child_id]
+        check_version(child, choice.expected_version)
+        box = svc.validate_storage_box(choice.storage_box, options)
+        previous = [child.storage_week, child.storage_box]
+        child.storage_box, child.storage_week, child.requires_pose = box, week, True
+        child.version += 1
+        audit(db, "material", child.id, "storage_box_assigned", actor,
+              previous=previous, storage_box=box, storage_week=week)
+    _done(db)
+    return {"children": [svc.summary(child) for child in children]}
+
+
 @router.get("/{material_id}")
 def get_material(material_id: str, db: Session = Depends(get_db)):
     return svc.detail(db, material_id)
@@ -107,10 +388,17 @@ def create_material(payload: dict = Body(...), db: Session = Depends(get_db), ac
 
 
 @router.patch("/{material_id}")
-def update_material(material_id: UUID, payload: dict = Body(...), db: Session = Depends(get_db),
+def update_material(material_id: UUID, request: Request, payload: dict = Body(...), db: Session = Depends(get_db),
                     actor: str = Depends(get_actor)):
-    m = svc.update_material(db, material_id, payload, actor)
-    _done(db)
+    if "photo_scene_id" in payload:
+        raise invalid(PHOTO_AREA_REFRESH)
+    m = svc.update_material(db, material_id, payload, actor, storage_boxes=request.app.state.settings.storage_boxes)
+    keys = set(payload.keys()) - {"expected_version"}
+    if keys == {"notes"}:
+        db.commit()
+        bus.publish("materials")
+    else:
+        _done(db)
     return svc.detail(db, m.id)
 
 
@@ -126,7 +414,8 @@ def archive(material_id: UUID, payload: dict = Body(default={}), db: Session = D
 def add_link(material_id: UUID, payload: dict = Body(...), db: Session = Depends(get_db),
              actor: str = Depends(get_actor)):
     svc.save_link(db, material_id, payload, actor)
-    _done(db)
+    db.commit()
+    bus.publish("materials")
     return svc.detail(db, material_id)
 
 
@@ -134,7 +423,8 @@ def add_link(material_id: UUID, payload: dict = Body(...), db: Session = Depends
 def update_link(material_id: UUID, link_id: UUID, payload: dict = Body(...), db: Session = Depends(get_db),
                 actor: str = Depends(get_actor)):
     svc.save_link(db, material_id, payload, actor, link_id)
-    _done(db)
+    db.commit()
+    bus.publish("materials")
     return svc.detail(db, material_id)
 
 

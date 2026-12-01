@@ -17,10 +17,26 @@ from .config import Settings
 from .db import Database
 from .errors import AppError
 from .events import bus
+from .services import demo_photos
 from .services.ai import AI
 
 log = logging.getLogger("taskhub")
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+async def _demo_photo_sweeper(app: FastAPI) -> None:
+    """Fetch 示范照片 for new purchase links, a few at a time, so no link save waits on a shop's page."""
+    await asyncio.sleep(60)
+    while True:
+        tried = 0
+        try:
+            done = await asyncio.to_thread(demo_photos.sweep, app.state.db, app.state.settings.files_dir)
+            tried = done["tried"]
+            if done["fetched"]:
+                bus.publish("materials", "purchasing")
+        except Exception:
+            log.exception("demo photo sweep failed")
+        await asyncio.sleep(60 if tried else 600)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -29,7 +45,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         bus.bind(asyncio.get_running_loop())
+        sweeper = asyncio.create_task(_demo_photo_sweeper(app)) if settings.demo_photo_sweep else None
         yield
+        if sweeper:
+            sweeper.cancel()
 
     app = FastAPI(title="任务与物料工作台", version="1.0.0", lifespan=lifespan, docs_url="/api/docs",
                   openapi_url="/api/openapi.json")

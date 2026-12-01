@@ -61,7 +61,7 @@ export function NewMaterialDialog({ open, onOpenChange, initialName = "", onPick
       else toast.error(errorMessage(e));
     },
   });
-  const valid = form.name.trim() && form.category && form.structure && (form.link.kind === "offline" || !form.link.url || /^https?:\/\//.test(form.link.url))
+  const valid = form.name.trim() && form.category && form.structure
     && (!addToList || Number(listQty.quantity) > 0);
   const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }));
 

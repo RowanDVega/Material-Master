@@ -3,8 +3,8 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Archive, ArchiveRestore, ArrowLeft, Ban, ExternalLink, GitMerge, ImagePlus, Link2, MoreHorizontal, Pencil, Plus,
-  ListPlus, Recycle, ShoppingCart, Split, Trash2 } from "lucide-react";
-import { api, errorMessage } from "@/lib/api";
+  ListPlus, Recycle, ShoppingCart, Split } from "lucide-react";
+import { api, ApiError, errorMessage } from "@/lib/api";
 import { dateText, qty } from "@/lib/format";
 import { useMeta } from "@/lib/hooks";
 import { ChipGroup } from "@/ui/facets";
@@ -13,20 +13,23 @@ import type { MaterialRef, MaterialSummary, Page, TaskSummary } from "@/lib/type
 import { Badge, Button, Card, cx, Empty, Field, Input, Segmented, SectionTitle, Select, Skeleton, Textarea } from "@/ui/core";
 import { Dialog, Drawer, Menu, useConfirm } from "@/ui/overlay";
 import { PoseBadge, PurchaseBadge, TaskStatusBadge } from "@/ui/status";
+import { PurchaseRecordActions } from "../purchasing/PurchaseRecord";
 import { RecordPurchaseDialog, type PurchaseTarget } from "../purchasing/RecordPurchaseDialog";
 import { AddToListDialog } from "../purchasing/AddToListDialog";
+import { PhotoSections, type PhotoRole } from "./PhotoSections";
 
-interface LinkRow { id: string; kind: "online" | "offline"; url: string; shop: string; spec: string; notes: string; archived: boolean }
+interface LinkRow { id: string; kind: "online" | "offline"; url: string; shop: string; spec: string; notes: string; archived: boolean; photos?: { id: string; url: string; thumb: string }[] }
 interface MaterialFull extends MaterialSummary {
   notes: string; provenance: string; aliases: string[]; links: LinkRow[]; merged: { id: string; code: string; name: string; spec?: string }[];
-  photos: { id: string; url: string; thumb: string; purchase_id: string | null; created_at: string; name: string }[];
+  photos: { id: string; url: string; thumb: string; purchase_id: string | null; created_at: string; name: string; role?: PhotoRole; link_id?: string | null }[];
   mesh_path: string; reusable_note: string; food_notice: string; requested_id: string;
+  children?: MaterialSummary[];
   /** Quantity each task uses (a combo: its members added up). */
   usage_by_task: Record<string, { quantity: number; unit: string; reuse: boolean }>;
   /** Set when the page was opened through a duplicate that was merged into this material. */
   requested?: MaterialRef | null;
 }
-interface PurchaseRow { id: string; quantity: number; unit: string; purchased_on: string; note: string; source: string; actor: string;
+interface PurchaseRow { id: string; quantity: number; unit: string; purchased_on: string; note: string; source: string; actor: string; edits?: number;
   voided: boolean; void_reason: string; area: { id: string; name: string } | null; photos: { id: string; thumb: string; url: string }[] }
 
 export function MaterialDetailPage() {
@@ -35,7 +38,10 @@ export function MaterialDetailPage() {
   const client = useQueryClient();
   const confirm = useConfirm();
   const { data: meta } = useMeta();
-  const { data: m, isLoading } = useQuery({ queryKey: ["material", materialId], queryFn: () => api.get<MaterialFull>(`/api/materials/${materialId}`) });
+  const { data: m, isLoading, error, refetch } = useQuery({
+    queryKey: ["material", materialId],
+    queryFn: () => api.get<MaterialFull>(`/api/materials/${materialId}`),
+  });
   const { data: tasks } = useQuery({ queryKey: ["tasks", "by-material", m?.id], enabled: !!m,
     queryFn: () => api.get<Page<TaskSummary>>("/api/tasks", { material_id: m!.id, members: true, page_size: 100 }) });
   const { data: purchases } = useQuery({ queryKey: ["purchasing", "purchases", m?.id], enabled: !!m,
@@ -53,6 +59,9 @@ export function MaterialDetailPage() {
 
   const location = useLocation();
   const via = (location.state as { via?: MaterialRef } | null)?.via;
+  const candidateBack = (location.state as { materialPhotosBack?: string } | null)?.materialPhotosBack;
+  const photoBack = candidateBack && /^\/material-photos(?:\?|$)/.test(candidateBack) ? candidateBack : undefined;
+  const photoState = { materialPhotosBack: photoBack };
   useEffect(() => { if (m && m.id !== materialId) navigate(`/materials/${m.id}`, { replace: true, state: m.requested ? { via: m.requested } : null }); }, [m, materialId, navigate]);
   const unmerge = async (x: { id: string; code: string; name: string }) => {
     const r = await confirm({ title: `拆分 ${x.code} ${x.name}？`, confirmText: "拆分恢复",
@@ -68,7 +77,20 @@ export function MaterialDetailPage() {
     { onSuccess: () => toast.success(message) });
 
   if (isLoading) return <div className="space-y-4 p-8"><Skeleton className="h-8 w-72" /><Skeleton className="h-64" /></div>;
-  if (!m) return <Empty title="物料不存在" action={<Button onClick={() => navigate("/materials")}>返回物料列表</Button>} />;
+  if (!m) {
+    const notFound = error instanceof ApiError && error.status === 404;
+    return (
+      <Empty
+        title={notFound ? "物料不存在" : "物料详情加载失败"}
+        action={<div className="flex gap-2">
+          {!notFound && <Button variant="primary" onClick={() => void refetch()}>重试</Button>}
+          <Button onClick={() => navigate("/materials")}>返回物料列表</Button>
+        </div>}
+      >
+        {!notFound && (error ? errorMessage(error) : "请检查网络连接后重试。")}
+      </Empty>
+    );
+  }
 
   const upload = (files: FileList | null) => {
     if (!files?.length) return;
@@ -82,7 +104,8 @@ export function MaterialDetailPage() {
   return (
     <div className="pb-16">
       <header className="border-b border-line/70 px-8 pt-5 pb-5">
-        <button onClick={() => navigate(-1)} className="mb-3 inline-flex items-center gap-1 text-[12.5px] text-ink-3 hover:text-ink"><ArrowLeft className="size-3.5" />返回</button>
+        {photoBack ? <Link to={photoBack} className="mb-3 inline-flex items-center gap-1 text-[12.5px] text-ink-3 hover:text-ink"><ArrowLeft className="size-3.5" />返回物料拍照</Link>
+          : <button onClick={() => navigate(-1)} className="mb-3 inline-flex items-center gap-1 text-[12.5px] text-ink-3 hover:text-ink"><ArrowLeft className="size-3.5" />返回</button>}
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex min-w-0 gap-4">
             {m.photos[0] ? <img src={m.photos[0].thumb} alt="" className="size-16 shrink-0 rounded-xl object-cover ring-1 ring-line" /> : null}
@@ -115,7 +138,7 @@ export function MaterialDetailPage() {
                 if (r.ok) patch({ unsuitable: true, unsuitable_reason: r.reason }, "已标记为不适用");
               } },
               { label: "合并到另一个物料…", icon: <GitMerge />, onSelect: () => setMerging(true) },
-              { label: "上传照片", icon: <ImagePlus />, onSelect: () => photoInput.current?.click() },
+              { label: "上传实例照片", icon: <ImagePlus />, onSelect: () => photoInput.current?.click() },
               "sep",
               m.archived ? { label: "恢复物料", icon: <ArchiveRestore />, onSelect: () => mutate.mutate(() => api.post(`/api/materials/${m.id}/archive`, { archived: false })) }
                 : { label: "归档物料", icon: <Archive />, danger: true, onSelect: async () => {
@@ -154,13 +177,30 @@ export function MaterialDetailPage() {
             <Card className="divide-y divide-line">
               {m.links.filter((l) => !l.archived).map((l) => (
                 <div key={l.id} className="flex items-center gap-3 px-4 py-3">
-                  <span className={cx("grid size-8 place-items-center rounded-lg", l.kind === "online" ? "bg-sky-50 text-sky-700" : "bg-sunken text-ink-2")}><Link2 className="size-4" /></span>
-                  <div className="min-w-0 flex-1">
-                    {l.url ? <a href={l.url} target="_blank" rel="noreferrer" className="block truncate text-[13px] text-accent-ink hover:underline">{l.url}</a>
-                      : <span className="text-[13px]">线下购买</span>}
-                    <div className="truncate text-[12px] text-ink-3">{[l.kind === "online" ? "网购" : "线下", l.shop, l.spec, l.notes].filter(Boolean).join(" · ")}</div>
-                  </div>
-                  {l.url && <a href={l.url} target="_blank" rel="noreferrer" className="text-ink-3 hover:text-accent"><ExternalLink className="size-4" /></a>}
+                  {l.photos && l.photos.length > 0 ? (
+                    <div className="flex shrink-0 gap-1">
+                      {l.photos.slice(0, 2).map((ph) => (
+                        <a key={ph.id} href={ph.url} target="_blank" rel="noreferrer" title="查看配对照片">
+                          <img src={ph.thumb} alt="" className="size-10 rounded-lg object-cover ring-1 ring-line" />
+                        </a>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className={cx("grid size-8 place-items-center rounded-lg", l.kind === "online" ? "bg-sky-50 text-sky-700" : "bg-sunken text-ink-2")}><Link2 className="size-4" /></span>
+                  )}
+                  {(() => {
+                    const href = l.url ? l.url.match(/https?:\/\/\S+/)?.[0] : undefined;
+                    return <>
+                      <div className="min-w-0 flex-1">
+                        {l.url ? (href
+                          ? <a href={href} target="_blank" rel="noreferrer" className="block truncate text-[13px] text-accent-ink hover:underline">{l.url}</a>
+                          : <span className="block truncate text-[13px]">{l.url}</span>)
+                          : <span className="text-[13px]">线下购买</span>}
+                        <div className="truncate text-[12px] text-ink-3">{[l.kind === "online" ? "网购" : "线下", l.shop, l.spec, l.notes].filter(Boolean).join(" · ")}</div>
+                      </div>
+                      {href && <a href={href} target="_blank" rel="noreferrer" className="text-ink-3 hover:text-accent"><ExternalLink className="size-4" /></a>}
+                    </>;
+                  })()}
                   <Button size="sm" variant="ghost" onClick={() => setLinkEdit(l)}>编辑</Button>
                 </div>
               ))}
@@ -183,6 +223,7 @@ export function MaterialDetailPage() {
                     {p.photos.length > 0 && <div className="mt-2 flex gap-1.5">{p.photos.map((ph) => (
                       <a key={ph.id} href={ph.url} target="_blank" rel="noreferrer"><img src={ph.thumb} alt="" className="size-12 rounded-md object-cover ring-1 ring-line" /></a>))}</div>}
                   </div>
+                  <PurchaseRecordActions p={p} title={`${m.code} · ${m.name}`} />
                   {!p.voided && <Button size="sm" variant="ghost" onClick={async () => {
                     const r = await confirm({ title: "作废这条采购记录？", danger: true, confirmText: "作废", reason: { label: "原因" } });
                     if (r.ok) mutate.mutate(() => api.post(`/api/purchasing/purchases/${p.id}/void`, { reason: r.reason }));
@@ -212,23 +253,7 @@ export function MaterialDetailPage() {
             </Card>
           </section>
 
-          <section className="space-y-3">
-            <SectionTitle extra={<Button size="sm" variant="ghost" icon={<ImagePlus className="size-3.5" />} onClick={() => photoInput.current?.click()}>上传</Button>}>
-              实物照片 <span className="num text-ink-3">{m.photos.length}</span>
-            </SectionTitle>
-            {m.photos.length ? (
-              <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">
-                {m.photos.map((p) => (
-                  <div key={p.id} className="group relative aspect-square overflow-hidden rounded-xl ring-1 ring-line">
-                    <a href={p.url} target="_blank" rel="noreferrer"><img src={p.thumb} alt="" loading="lazy" className="size-full object-cover transition-transform group-hover:scale-105" /></a>
-                    <button onClick={async () => { const r = await confirm({ title: "删除这张照片？", danger: true, confirmText: "删除" });
-                      if (r.ok) mutate.mutate(() => api.del(`/api/files/${p.id}`)); }}
-                      className="absolute top-1.5 right-1.5 grid size-6 place-items-center rounded-full bg-black/55 text-white opacity-0 group-hover:opacity-100"><Trash2 className="size-3" /></button>
-                  </div>
-                ))}
-              </div>
-            ) : <Card className="px-4 py-6 text-center text-[13px] text-ink-3">还没有照片，采购到货后可以拍照上传</Card>}
-          </section>
+          <PhotoSections materialId={m.id} photos={m.photos} hasLinks={m.links.some((l) => !l.archived && /https?:\/\//.test(l.url))} />
         </div>
 
         <aside className="space-y-4">
@@ -261,6 +286,14 @@ export function MaterialDetailPage() {
             {m.mesh_path && <Row label="mesh"><span className="truncate font-mono text-[11.5px]">{m.mesh_path}</span></Row>}
           </Card>
           {m.notes && <Card className="px-4 py-3 text-[13px] whitespace-pre-wrap text-ink-2">{m.notes}</Card>}
+          {(m.has_children || m.parent_material_id) && <section className="space-y-2">
+            <SectionTitle>组合物料</SectionTitle>
+            {m.parent_material_id && <Link className="text-accent hover:underline" to={`/materials/${m.parent_material_id}`} state={photoState}>查看组合原条目</Link>}
+            {m.children?.map((child) => <Card key={child.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
+              <Link className="font-medium text-accent hover:underline" to={`/materials/${child.id}`} state={photoState}>{child.code} {child.name}</Link>
+              <span className="text-[13px] text-ink-3">{child.storage_box ? `第${child.storage_week ?? 0}周 · ${child.storage_box}` : "未登记箱号"}</span>
+            </Card>)}
+          </section>}
           {m.merged.length > 0 && (
             <Card className="px-4 py-3 text-[12.5px]">
               <div className="mb-1 font-medium text-ink-2">已合并进来的物料（重复，复用本物料）</div>

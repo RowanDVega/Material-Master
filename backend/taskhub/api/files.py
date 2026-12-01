@@ -3,15 +3,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Request, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Request, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from ..deps import get_actor, get_db
-from ..errors import not_found
+from ..errors import invalid, not_found
 from ..events import bus
 from ..models import Purchase, StoredFile, Task
-from ..services import files as storage
+from ..services import demo_photos, files as storage
 from ..services.common import audit, get, task_event
 from ..services.materials import resolve
 
@@ -41,8 +41,10 @@ def serve(file_id: UUID, request: Request, thumb: bool = False, db: Session = De
 
 @router.post("/materials/{material_id}/photos")
 async def upload_photos(material_id: UUID, request: Request, files: list[UploadFile] = File(...),
-                        purchase_id: UUID | None = None, db: Session = Depends(get_db),
+                        purchase_id: UUID | None = None, role: str = "instance", db: Session = Depends(get_db),
                         actor: str = Depends(get_actor)):
+    if role not in ("demo", "instance"):
+        raise invalid("照片类型只能是示范照片或实例照片。")
     material = resolve(db, material_id)
     if purchase_id:
         purchase = get(db, Purchase, purchase_id, "采购记录")
@@ -52,14 +54,43 @@ async def upload_photos(material_id: UUID, request: Request, files: list[UploadF
     for upload in files[:20]:
         data = await upload.read()
         meta = storage.save_photo(_root(request), data)
-        row = StoredFile(kind="photo", material_id=material.id, purchase_id=purchase_id,
+        row = StoredFile(kind="photo", role=role, material_id=material.id, purchase_id=purchase_id,
                          original_name=(upload.filename or "")[:300], **meta)
         db.add(row)
         saved.append(row)
-    audit(db, "material", material.id, "photos_added", actor, count=len(saved))
+    audit(db, "material", material.id, "photos_added", actor, count=len(saved), role=role)
     db.commit()
     bus.publish("materials", "purchasing")
     return {"ids": [str(r.id) for r in saved]}
+
+
+@router.post("/materials/{material_id}/demo-photos/fetch")
+def fetch_demo_photos(material_id: UUID, request: Request, db: Session = Depends(get_db), actor: str = Depends(get_actor)):
+    """Fetch 示范照片 now from every purchase link that has none (retries earlier failures)."""
+    material = resolve(db, material_id)
+    result = demo_photos.fetch_material(db, _root(request), material.id, actor,
+                                        getattr(request.app.state, "demo_photo_transport", None))
+    db.commit()
+    if result["fetched"]:
+        bus.publish("materials", "purchasing")
+    return result
+
+
+@router.post("/files/{file_id}/role")
+def set_photo_role(file_id: UUID, payload: dict = Body(...), db: Session = Depends(get_db), actor: str = Depends(get_actor)):
+    """Mark a material photo as 示范照片 or 实例照片."""
+    role = payload.get("role")
+    if role not in ("demo", "instance"):
+        raise invalid("照片类型只能是示范照片或实例照片。")
+    f = get(db, StoredFile, file_id, "文件", lock=True)
+    if f.kind != "photo" or f.deleted_at:
+        raise not_found("照片")
+    if f.role != role:
+        audit(db, "file", f.id, "photo_role_changed", actor, **{"from": f.role, "to": role})
+        f.role = role
+    db.commit()
+    bus.publish("materials", "purchasing")
+    return {"ok": True}
 
 
 @router.post("/tasks/{task_id}/video")

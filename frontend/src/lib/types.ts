@@ -1,6 +1,6 @@
 export type TaskStatus = "draft" | "in_review" | "on_hold" | "rejected" | "approved" | "published";
 export type Collection = "none" | "ready" | "blocked" | "claimed" | "done";
-export type PurchaseStatus = "none" | "pending" | "partial" | "covered" | "reuse" | "unsuitable";
+export type PurchaseStatus = "none" | "pending" | "partial" | "ordering" | "covered" | "reuse" | "unsuitable";
 
 export interface Ref { id: string; name: string }
 export interface Page<T> { items: T[]; total: number; page: number; page_size: number }
@@ -46,11 +46,16 @@ export interface TaskDetail extends TaskSummary {
 export interface MaterialSummary {
   id: string; code: string; name: string; category: string; category_label: string; category_review?: boolean;
   structure: string; structure_label: string; brand: string; spec: string; manager: string; memo: string;
-  requires_pose: boolean | null; reusable: boolean; unsuitable: boolean; unsuitable_reason: string;
+  requires_pose: boolean | null; reusable: boolean; ordering?: boolean; unsuitable: boolean; unsuitable_reason: string;
   archived: boolean; merged_into_id: string | null;
   purchase: { status: PurchaseStatus; label: string; required: number; bought: number; outstanding: number };
   version: number; updated_at: string;
-  task_count?: number; link?: string | null; photo?: string | null; similarity?: number; exact?: boolean;
+  photo_area_id?: string | null;
+  storage_box?: string | null;
+  storage_week?: number | null;
+  parent_material_id?: string | null;
+  has_children?: boolean;
+  task_count?: number; link?: string | null; photo?: string | null; has_instance_photo?: boolean; similarity?: number; exact?: boolean;
   /** Set on a duplicate (merged) material: the material it reuses. */
   duplicate_of?: MaterialRef | null;
   task_link?: TaskLink;

@@ -16,8 +16,10 @@ def test_material_duplicate_guard_and_merge(client, app, reviewer, seed):
     dup = client.post("/api/materials", json=body | {"confirm_distinct": True,
                                                      "links": [{"kind": "online", "url": "https://shop.example/x"}]}).json()
     assert dup["code"] == "M0005" and dup["links"][0]["url"] == "https://shop.example/x"
-    bad = client.post("/api/materials", json=body | {"name": "新剪刀", "links": [{"kind": "online", "url": "nope"}]})
+    bad = client.post("/api/materials", json=body | {"name": "新剪刀", "links": [{"kind": "online", "url": "   "}]})
     assert bad.status_code == 422
+    plain = client.post("/api/materials", json=body | {"name": "新剪刀", "links": [{"kind": "online", "url": "【淘宝】纯文本链接信息"}]})
+    assert plain.status_code == 200 and plain.json()["links"][0]["url"] == "【淘宝】纯文本链接信息"
 
     # both used in one task → quantities add up on merge
     t = client.post("/api/tasks", json=task_payload(seed, materials=[
@@ -53,33 +55,38 @@ def test_workbook_round_trip(client, reviewer, app, seed):
     assert r.status_code == 200, r.text
     assert "filename*=UTF-8''" in r.headers["content-disposition"]
     book = load_workbook(io.BytesIO(r.content))
-    assert book.sheetnames == ["餐厨区", "办公区", "共享物料", "_meta"]
+    # scissors: 餐厨区 needs 2, 办公区 1 → bought for 餐厨区 only; 办公区's sheet leaves it out
+    assert book.sheetnames == ["餐厨区", "办公区", "_meta"]
     assert book["_meta"].sheet_state == "hidden"
-    shared = book["共享物料"]
+    shared = cup = book["餐厨区"]
     assert shared.cell(2, 2).value == "剪刀" and shared.cell(2, 6).value == 2  # max(2, 1)
-    cup = book["餐厨区"]
-    assert cup.cell(2, 2).value == "杯子"
+    assert cup.cell(3, 2).value == "杯子"
+    assert [r[1] for r in book["办公区"].iter_rows(min_row=2, values_only=True)] == ["订书机"]
+    overview = {i["id"]: i for i in client.get("/api/purchasing/overview").json()["items"]}
+    assert overview[m[0]]["owner_area"]["id"] == seed["a1"]
+    summary = {a["name"]: a for a in client.get("/api/purchasing/areas").json()}
+    assert summary["办公区"]["owned_elsewhere"] == 1 and summary["办公区"]["pending"] == 1
 
     # fill: scissors bought (with photo), cup unsuitable, stapler blank
     shared.cell(2, 8).value = "已采购"
     shared.cell(2, 10).value = "2026.11.9"
     img = XLImage(io.BytesIO(_png()))
     shared.add_image(img, "I2")
-    cup.cell(2, 8).value = "不适用"
+    cup.cell(3, 8).value = "不适用"
     out = io.BytesIO()
     book.save(out)
     data = out.getvalue()
 
     pv = client.post("/api/purchasing/workbook/preview", files={"file": ("x.xlsx", data)}).json()
     actions = {(row["sheet"], row["name"]): row for row in pv["rows"]}
-    assert actions[("共享物料", "剪刀")]["action"] == "purchase"
-    assert actions[("共享物料", "剪刀")]["photo_count"] == 1
-    assert actions[("共享物料", "剪刀")]["purchased_on"] == "2026-11-09"
+    assert actions[("餐厨区", "剪刀")]["action"] == "purchase"
+    assert actions[("餐厨区", "剪刀")]["photo_count"] == 1
+    assert actions[("餐厨区", "剪刀")]["purchased_on"] == "2026-11-09"
     assert actions[("餐厨区", "杯子")]["action"] == "error"  # needs a reason
     r = client.post("/api/purchasing/workbook/import", files={"file": ("x.xlsx", data)}, data={"preview_hash": pv["preview_hash"]})
     assert r.status_code == 422
 
-    cup.cell(2, 12).value = "需要换塑料杯"
+    cup.cell(3, 12).value = "需要换塑料杯"
     shared._images = [XLImage(io.BytesIO(_png()))]  # openpyxl closes image streams after a save
     shared._images[0].anchor = "I2"
     out = io.BytesIO()
@@ -234,3 +241,68 @@ def test_draft_category_suggested_once_and_stored(client, app):
     app.state.ai.classify_material = lambda *a, **k: (_ for _ in ()).throw(AssertionError("asked twice"))
     assert client.post(f"/api/materials/drafts/{did}/suggest").json()["category"] == "tools"
     assert client.get("/api/materials/drafts").json()[0]["suggestion"]["category"] == "tools"
+
+
+def test_shared_material_tie_goes_to_one_area(client, reviewer, seed):
+    rev = reviewer()
+    m = seed["m"][2]
+    for area in ("a1", "a2"):
+        t = client.post("/api/tasks", json=task_payload(seed, area=area, materials=[{"material_id": m, "quantity": 2}])).json()
+        t = approve(client, rev, t["id"])
+        client.post("/api/tasks/publication", json={"published": True, "tasks": [{"task_id": t["id"], "expected_version": t["version"]}]})
+    owners = {client.get("/api/purchasing/overview").json()["items"][0]["owner_area"]["id"] for _ in range(3)}
+    assert len(owners) == 1 and owners <= {seed["a1"], seed["a2"]}  # random but stable
+    book = load_workbook(io.BytesIO(client.post("/api/purchasing/workbook/export",
+                                                 json={"area_ids": [seed["a1"], seed["a2"]]}).content))
+    rows = [(ws.title, r[1]) for ws in book.worksheets if ws.title != "_meta" for r in ws.iter_rows(min_row=2, values_only=True)]
+    assert rows == [("餐厨区" if owners == {seed["a1"]} else "办公区", "订书机")]
+
+
+def test_owner_area_is_kept_when_another_area_needs_more(client, reviewer, seed):
+    rev = reviewer()
+    m = seed["m"][2]
+
+    def publish(area, quantity):
+        t = client.post("/api/tasks", json=task_payload(seed, area=area, materials=[{"material_id": m, "quantity": quantity}])).json()
+        t = approve(client, rev, t["id"])
+        client.post("/api/tasks/publication", json={"published": True, "tasks": [{"task_id": t["id"], "expected_version": t["version"]}]})
+
+    publish("a1", 3)
+    item = client.get("/api/purchasing/overview").json()["items"][0]
+    assert item["owner_area"]["id"] == seed["a1"]
+    publish("a2", 4)  # 办公区 now needs more, but the material stays with 餐厨区, which buys 4
+    item = client.get("/api/purchasing/overview").json()["items"][0]
+    assert item["owner_area"]["id"] == seed["a1"] and item["purchase"]["outstanding"] == 4
+    assert client.post("/api/purchasing/workbook/export", json={"area_ids": [seed["a2"]]}).status_code == 422  # nothing for 办公区
+    book = load_workbook(io.BytesIO(client.post("/api/purchasing/workbook/export", json={"area_ids": [seed["a1"]]}).content))
+    assert next(book["餐厨区"].iter_rows(min_row=2, values_only=True))[5] == 4
+    # hand it to 办公区 by hand; it stays there
+    r = client.post(f"/api/purchasing/materials/{m}/owner", json={"area_id": seed["a2"], "reason": "办公区统一买"})
+    assert r.status_code == 200, r.text
+    for _ in range(2):
+        assert client.get("/api/purchasing/overview").json()["items"][0]["owner_area"]["id"] == seed["a2"]
+    # an area that does not use it cannot own it
+    other = seed["m"][0]
+    publish_other = client.post("/api/tasks", json=task_payload(seed, area="a1", materials=[{"material_id": other, "quantity": 1}])).json()
+    publish_other = approve(client, rev, publish_other["id"])
+    client.post("/api/tasks/publication", json={"published": True, "tasks": [{"task_id": publish_other["id"], "expected_version": publish_other["version"]}]})
+    assert client.post(f"/api/purchasing/materials/{other}/owner", json={"area_id": seed["a2"]}).status_code == 422
+
+
+def test_purchase_edit_keeps_history(client, seed):
+    mid = seed["m"][0]
+    pid = client.post("/api/purchasing/purchases", json={"material_id": mid, "quantity": 2, "purchased_on": "2026-11-01",
+                                                         "note": "淘宝"}).json()["id"]
+    r = client.patch(f"/api/purchasing/purchases/{pid}", json={"quantity": 3, "note": "淘宝", "reason": "实际到货 3 件"})
+    assert r.status_code == 200, r.text
+    client.patch(f"/api/purchasing/purchases/{pid}", json={"quantity": 3})  # no change: no history entry
+    row = next(x for x in client.get("/api/purchasing/purchases", params={"material_id": mid}).json() if x["id"] == pid)
+    assert row["quantity"] == 3 and row["edits"] == 1
+    assert client.get(f"/api/materials/{mid}").json()["purchase"]["bought"] == 3
+    events = client.get(f"/api/purchasing/purchases/{pid}/history").json()["events"]
+    assert [e["action"] for e in events] == ["created", "edited"]
+    assert events[1]["changes"] == [{"field": "quantity", "label": "数量", "before": "2", "after": "3"}]
+    assert events[1]["reason"] == "实际到货 3 件"
+    client.post(f"/api/purchasing/purchases/{pid}/void", json={"reason": "重复"})
+    assert client.patch(f"/api/purchasing/purchases/{pid}", json={"quantity": 1}).status_code == 422
+    assert [e["action"] for e in client.get(f"/api/purchasing/purchases/{pid}/history").json()["events"]][-1] == "voided"

@@ -53,10 +53,11 @@ def _area_stats(db: Session) -> dict:
     for mid, _unit, area_id, _task, _q in coverage.demand_rows(db):
         materials[area_id].add(mid)
     cov = coverage.by_material(db)
+    owner = coverage.owners(db, cov)
     for area_id, mids in materials.items():
         stats[area_id]["materials"] = len(mids)
-        stats[area_id]["materials_outstanding"] = sum(
-            1 for mid in mids if coverage.material_status(cov.get(mid)) in ("pending", "partial"))
+        stats[area_id]["materials_outstanding"] = sum(  # a shared material is bought by its owner area only
+            1 for mid in mids if owner.get(mid) == area_id and coverage.material_status(cov.get(mid)) in ("pending", "partial"))
     return stats
 
 
