@@ -204,3 +204,22 @@ def test_ai_prereview_is_advisory(client, seed):
     r = client.post(f"/api/tasks/{t['id']}/ai-review")
     assert r.status_code == 200 and r.json()["stale"] is False
     assert client.get(f"/api/tasks/{t['id']}").json()["status"] == "draft"
+
+
+def test_batch_submit_drafts(client, seed):
+    a = client.post("/api/tasks", json=task_payload(seed, action="save")).json()
+    b = client.post("/api/tasks", json=task_payload(seed, name="洗碗", action="save")).json()
+    c = client.post("/api/tasks", json=task_payload(seed, name="擦桌")).json()  # already in review
+    items = [{"task_id": t["id"], "expected_version": t["version"]} for t in (a, b, c)]
+    stale = [{"task_id": a["id"], "expected_version": a["version"] + 5}]
+    assert client.post("/api/tasks/submit", json={"tasks": stale}).status_code == 409
+    assert client.get(f"/api/tasks/{a['id']}").json()["status"] == "draft"
+    r = client.post("/api/tasks/submit", json={"tasks": items})
+    assert r.status_code == 200, r.text
+    assert r.json()["count"] == 2
+    a2 = client.get(f"/api/tasks/{a['id']}").json()
+    assert a2["status"] == "in_review" and a2["name_en"] == "EN:切菜"
+    assert a2["steps"][0]["text_en"] == "EN:拿起剪刀" and a2["materials"]
+    assert client.get(f"/api/tasks/{b['id']}").json()["status"] == "in_review"
+    assert client.get(f"/api/tasks/{c['id']}").json()["version"] == c["version"]
+    assert client.post("/api/tasks/submit", json={"tasks": []}).status_code == 422

@@ -217,6 +217,49 @@ def save(db: Session, ai: AI, payload: dict, actor: str, task_id: UUID | None = 
     return task
 
 
+def submit_many(db: Session, ai: AI, items: list[dict], actor: str) -> list[Task]:
+    """Submit selected drafts for review, as if each were opened and “提交审核” clicked unchanged.
+
+    All-or-nothing: any outdated or unsubmittable item rejects the whole batch. Tasks already in
+    review are skipped. Missing English is translated in parallel before anything is written.
+    """
+    if not items:
+        raise invalid("请先选择任务。")
+    tasks, seen = [], set()
+    for item in items:
+        task = get(db, Task, item.get("task_id"), "任务", lock=True)
+        if task.id in seen:
+            continue
+        seen.add(task.id)
+        if item.get("expected_version") is not None and task.version != item["expected_version"]:
+            raise conflict(f"任务 {reads.code(task)} 已被修改，请刷新后核对再操作。", task_id=str(task.id))
+        if task.status in ("in_review", "on_hold"):
+            continue
+        if task.kind != "single" or task.archived_at or task.status != "draft":
+            raise invalid(f"任务 {reads.code(task)} 不是可提交的草稿。", task_id=str(task.id))
+        tasks.append(task)
+    payloads = []
+    for task in tasks:
+        steps = [{"text_zh": s.text_zh, "text_en": s.text_en}
+                 for s in db.scalars(select(TaskStep).where(TaskStep.task_id == task.id).order_by(TaskStep.position))]
+        steps = [s for s in steps if s["text_zh"] or s["text_en"]]
+        if not task.name_zh or not steps or any(not s["text_zh"] for s in steps):
+            raise invalid(f"任务 {reads.code(task)} 缺少中文名称或步骤，请单独编辑后提交。", task_id=str(task.id))
+        materials = [{"material_id": m.material_id, "quantity": m.quantity, "unit": m.unit, "note": m.note, "reuse": m.reuse}
+                     for m in db.scalars(select(TaskMaterial).where(TaskMaterial.task_id == task.id)
+                                         .order_by(TaskMaterial.position))]
+        payloads.append({"action": "submit", "expected_version": task.version, "name_zh": task.name_zh,
+                         "name_en": task.name_en, "notes": task.notes, "submitter": task.submitter,
+                         "area_id": str(task.area_id), "scene_id": str(task.scene_id) if task.scene_id else None,
+                         "steps": steps, "materials": materials})
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        translated = list(pool.map(lambda p: translate_missing(ai, p["name_zh"], p["name_en"], p["steps"]), payloads))
+    for task, payload, (name_en, steps) in zip(tasks, payloads, translated):
+        save(db, ai, payload | {"name_en": name_en, "steps": steps}, actor, task.id)
+    return tasks
+
+
 def touch_combo(db: Session, member: Task, actor: str):
     """A member changed: the combo's content changed too."""
     if not member.combo_id:

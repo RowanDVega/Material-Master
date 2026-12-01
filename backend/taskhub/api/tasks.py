@@ -76,6 +76,17 @@ def update_task(task_id: UUID, request: Request, background: BackgroundTasks, pa
     return reads.detail(db, task.id)
 
 
+@router.post("/submit")
+def submit_many(request: Request, background: BackgroundTasks, payload: dict = Body(...), db: Session = Depends(get_db),
+                actor: str = Depends(get_actor)):
+    """Batch “提交审核” for selected drafts; all-or-nothing."""
+    tasks = writes.submit_many(db, request.app.state.ai, payload.get("tasks", []), actor)
+    _done(db, "reviews")
+    for task in tasks:
+        _prereview_later(request, background, task)
+    return {"task_ids": [str(t.id) for t in tasks], "count": len(tasks)}
+
+
 @router.post("/{task_id}/ai-review")
 def run_ai_review(task_id: UUID, request: Request, db: Session = Depends(get_db)):
     """Run (or re-run) the advisory pre-review now. It never changes the task's status."""
