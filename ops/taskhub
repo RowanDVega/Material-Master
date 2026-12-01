@@ -120,7 +120,7 @@ Description=taskhub nightly database backup
 
 [Service]
 Type=oneshot
-ExecStart=$ROOT/ops/taskhub backup
+ExecStart=/bin/bash $ROOT/ops/taskhub backup
 EOF
   cat > "$units/taskhub-backup.timer" <<EOF
 [Unit]
