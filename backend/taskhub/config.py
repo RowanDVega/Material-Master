@@ -21,6 +21,10 @@ class Settings:
     glm_api_url: str = "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions"
     glm_model: str = ""
     glm_api_key: str = field(default="", repr=False)
+    # "gpt" (default): ask GPT through the codex CLI first and fall back to GLM if it fails; "glm": GLM only.
+    ai_provider: str = "gpt"
+    codex_bin: str = ""
+    gpt_model: str = "gpt-6.2-sol"
     # Extra roots from which bound video/mesh paths may be served (read-only).
     asset_roots: tuple[Path, ...] = ()
     review_claim_minutes: int = 60
@@ -31,7 +35,15 @@ class Settings:
 
     @property
     def ai_enabled(self) -> bool:
+        return self.gpt_ready or self.glm_ready
+
+    @property
+    def glm_ready(self) -> bool:
         return bool(self.glm_api_key and self.glm_model)
+
+    @property
+    def gpt_ready(self) -> bool:
+        return self.ai_provider == "gpt" and bool(self.codex_bin and self.gpt_model) and Path(self.codex_bin).is_file()
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -48,6 +60,9 @@ class Settings:
             glm_api_url=_env("GLM_API_URL", defaults.glm_api_url),
             glm_model=_env("GLM_MODEL"),
             glm_api_key=_env("GLM_API_KEY"),
+            ai_provider=_env("AI_PROVIDER", defaults.ai_provider).lower(),
+            codex_bin=_env("CODEX_BIN"),
+            gpt_model=_env("GPT_MODEL", defaults.gpt_model),
             asset_roots=roots,
             demo_photo_sweep=_env("TASKHUB_DEMO_PHOTO_SWEEP", "1") != "0",
         )

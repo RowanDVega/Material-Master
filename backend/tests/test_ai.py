@@ -70,3 +70,47 @@ def test_reject_score_never_above_three():
 def test_invalid_answers_are_errors(answer):
     with pytest.raises(AppError):
         review(**answer)
+
+
+def _fake_codex(tmp_path, answer: str, exit_code: int = 0):
+    """A stand-in codex binary: records its stdin and argv, writes `answer` to the -o file."""
+    script = tmp_path / "codex"
+    script.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys, pathlib\n"
+        f"d = pathlib.Path({str(tmp_path)!r})\n"
+        "(d / 'stdin.txt').write_text(sys.stdin.read())\n"
+        "(d / 'argv.txt').write_text('\\n'.join(sys.argv))\n"
+        "args = sys.argv\n"
+        "pathlib.Path(args[args.index('-o') + 1]).write_text(open(d / 'answer.txt').read())\n"
+        f"sys.exit({exit_code})\n")
+    script.chmod(0o755)
+    (tmp_path / "answer.txt").write_text(answer)
+    return str(script)
+
+
+def test_gpt_answers_first_with_a_strict_schema(tmp_path):
+    codex = _fake_codex(tmp_path, json.dumps({"reset_difficulty": "easy", "comment": "GPT 理由", "score": 5,
+                                              "decision": "approve", "duplicate_of": ""}, ensure_ascii=False))
+    def glm(request):
+        raise AssertionError("GLM must not be called when GPT answers")
+    ai = AI(Settings(codex_bin=codex, glm_model="m", glm_api_key="k"), transport=httpx.MockTransport(glm))
+    r = ai.review_task({"task": {"name": "装配"}})
+    assert (r["score"], r["decision"], r["comment"]) == (5, "approve", "GPT 理由")
+    argv = (tmp_path / "argv.txt").read_text().split("\n")
+    assert argv[argv.index("-m") + 1] == "gpt-6.2-sol" and "read-only" in argv
+    assert "录制5遍" in (tmp_path / "stdin.txt").read_text() and "装配" in (tmp_path / "stdin.txt").read_text()
+
+
+def test_gpt_failure_falls_back_to_glm(tmp_path):
+    codex = _fake_codex(tmp_path, "", exit_code=1)
+    ai = AI(Settings(codex_bin=codex, glm_model="m", glm_api_key="k"), transport=_ai(
+        {"reset_difficulty": "easy", "comment": "GLM 理由", "score": 4, "decision": "approve"}).transport)
+    assert ai.review_task({"task": {}})["comment"] == "GLM 理由"
+
+
+def test_glm_provider_skips_gpt(tmp_path):
+    codex = _fake_codex(tmp_path, "{}")
+    ai = AI(Settings(ai_provider="glm", codex_bin=codex, glm_model="m", glm_api_key="k"), transport=_ai(
+        {"reset_difficulty": "easy", "comment": "GLM", "score": 4, "decision": "approve"}).transport)
+    assert ai.review_task({"task": {}})["comment"] == "GLM" and not (tmp_path / "argv.txt").exists()
