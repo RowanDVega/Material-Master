@@ -17,7 +17,7 @@ from .config import Settings
 from .db import Database
 from .errors import AppError
 from .events import bus
-from .services import demo_photos
+from .services import archive_matching, demo_photos
 from .services.ai import AI
 
 log = logging.getLogger("taskhub")
@@ -28,15 +28,29 @@ async def _demo_photo_sweeper(app: FastAPI) -> None:
     """Fetch 示范照片 for new purchase links, a few at a time, so no link save waits on a shop's page."""
     await asyncio.sleep(60)
     while True:
-        tried = 0
         try:
             done = await asyncio.to_thread(demo_photos.sweep, app.state.db, app.state.settings.files_dir)
-            tried = done["tried"]
             if done["fetched"]:
                 bus.publish("materials", "purchasing")
         except Exception:
             log.exception("demo photo sweep failed")
-        await asyncio.sleep(60 if tried else 600)
+        # Check new purchase links promptly even when the previous sweep had no work.
+        await asyncio.sleep(60)
+
+
+async def _archive_match_worker(app: FastAPI) -> None:
+    database = app.state.db
+    await asyncio.to_thread(archive_matching.requeue_interrupted, database)
+    while True:
+        try:
+            worked = await asyncio.to_thread(
+                archive_matching.match_next, database, app.state.settings.files_dir, app.state.ai
+            )
+        except Exception:
+            log.exception("photo archive matching worker failed")
+            worked = False
+        if not worked:
+            await asyncio.sleep(2)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -45,10 +59,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         bus.bind(asyncio.get_running_loop())
-        sweeper = asyncio.create_task(_demo_photo_sweeper(app)) if settings.demo_photo_sweep else None
-        yield
-        if sweeper:
-            sweeper.cancel()
+        workers = []
+        if settings.demo_photo_sweep:
+            workers.append(asyncio.create_task(_demo_photo_sweeper(app)))
+        if settings.gpt_ready:
+            workers.append(asyncio.create_task(_archive_match_worker(app)))
+        try:
+            yield
+        finally:
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
 
     app = FastAPI(title="任务与物料工作台", version="1.0.0", lifespan=lifespan, docs_url="/api/docs",
                   openapi_url="/api/openapi.json")
@@ -59,15 +80,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def same_origin_writes(request: Request, call_next):
-        """Browsers always send Origin on writes; reject writes coming from another site."""
+        """Browsers always send Origin on writes; reject writes coming from another site.
+        Allow local browser extensions (chrome-extension://, moz-extension://) and configured allowed_origins."""
+        origin = request.headers.get("origin")
+        is_ext = bool(origin and origin.startswith(("chrome-extension://", "moz-extension://", "extension://")))
+        is_allowed_cross = is_ext or bool(origin and origin in settings.allowed_origins)
+        if request.method == "OPTIONS" and request.url.path.startswith("/api") and is_allowed_cross:
+            return JSONResponse({}, status_code=204, headers={
+                "Access-Control-Allow-Origin": origin,
+                "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
+                "Access-Control-Allow-Headers": "Content-Type, X-Actor, X-Idempotency-Key",
+                "Access-Control-Max-Age": "600",
+            })
         if request.method not in SAFE_METHODS and request.url.path.startswith("/api"):
-            origin = request.headers.get("origin")
             if origin and origin != "null":
                 host = request.headers.get("host", "")
-                if urlsplit(origin).netloc != host and origin not in settings.allowed_origins:
+                if urlsplit(origin).netloc != host and not is_allowed_cross:
                     return JSONResponse({"error": {"code": "cross_origin", "message": "拒绝来自其他站点的写请求。"}},
                                         status_code=403)
-        return await call_next(request)
+        response = await call_next(request)
+        if request.url.path.startswith("/api") and is_allowed_cross and origin:
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Vary"] = "Origin"
+        return response
 
     @app.exception_handler(AppError)
     async def app_error(_, exc: AppError):
@@ -89,8 +124,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def http_error(_, exc: HTTPException):
         return JSONResponse({"error": {"code": "http_error", "message": str(exc.detail)}}, status_code=exc.status_code)
 
-    from .api import accounts, compat_v1, files, materials, places, purchasing, reviews, tasks
-    for module in (accounts, places, tasks, reviews, materials, purchasing, files, compat_v1):
+    from .api import accounts, archive_matching as archive_api, compat_v1, files, materials, meshes, places, purchasing, reviews, tasks
+    for module in (accounts, places, tasks, reviews, materials, meshes, purchasing, files, archive_api, compat_v1):
         app.include_router(module.router)
 
     @app.get("/api/events")

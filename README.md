@@ -95,3 +95,10 @@ ops/taskhub backup
 cd backend && uv pip install -e '.[dev]' && pytest          # 需要一个可写的 PostgreSQL（见 tests/conftest.py）
 cd frontend && npm install && npm run dev                    # 把 /api 代理到 TASKHUB_API（默认 127.0.0.1:8761）
 ```
+
+## 3D Mesh 资产与精修审核工作台（原 8752 并入 8750）
+
+- **统一入口**：`/meshes`（Mesh 资产总览与精修轮次选择）与 `/meshes/:captureId`（WebGL2 OBJ/MTL/贴图/STL 预览、URDF 正向运动学关节滑块与零位核对、主资产批准/历史备份回滚、Codex/Gemini 返工及活动关节视频抽帧）。
+- **物料双向联动**：PostgreSQL `materials.mesh_path`（`/mnt/nas/mesh/<obj>`，保持 `/api/v1/materials/{id}` 与 8765 采集后台兼容）直连查询 + `/api/events` SSE 实时同步；物料详情页列出主资产、全部历史备份与全部未入库候选版本（`refine_*` 精修轮次、返工快照、`final_*` 原始扫描重建），支持一键深链查看或直接设为主资产。
+- **8752 兼容跳转**：`ops/redirect_8752.py` 在 `0.0.0.0:8752` 提供兼容跳转，将旧 `:8752/#<obj>` / `/?obj=<obj>` 自动导向 `:8750/meshes/<obj>`。
+- **代码仓库**：统一在 `git@github.com:RowanDVega/Material-Master.git` 维护；在 station0 拉取更新后执行 `ops/taskhub deploy` 构建前端并重启服务。

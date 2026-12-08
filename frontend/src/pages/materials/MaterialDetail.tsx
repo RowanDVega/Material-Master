@@ -2,14 +2,14 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Archive, ArchiveRestore, ArrowLeft, Ban, ExternalLink, GitMerge, ImagePlus, Link2, MoreHorizontal, Pencil, Plus,
-  ListPlus, Recycle, ShoppingCart, Split } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, ArrowRight, Ban, Box, ExternalLink, GitMerge, History, ImagePlus, Layers, Link2, MoreHorizontal, Pencil, Plus,
+  ListPlus, Recycle, ShoppingCart, Split, Star } from "lucide-react";
 import { api, ApiError, errorMessage } from "@/lib/api";
 import { dateText, qty } from "@/lib/format";
 import { useMeta } from "@/lib/hooks";
 import { ChipGroup } from "@/ui/facets";
 import { CategoryGlyph } from "@/ui/glyphs";
-import type { MaterialRef, MaterialSummary, Page, TaskSummary } from "@/lib/types";
+import type { MaterialMeshSummary, MaterialRef, MaterialSummary, MeshVersion, Page, ReceiptLink, TaskSummary } from "@/lib/types";
 import { Badge, Button, Card, cx, Empty, Field, Input, Segmented, SectionTitle, Select, Skeleton, Textarea } from "@/ui/core";
 import { Dialog, Drawer, Menu, useConfirm } from "@/ui/overlay";
 import { PoseBadge, PurchaseBadge, TaskStatusBadge } from "@/ui/status";
@@ -22,7 +22,7 @@ interface LinkRow { id: string; kind: "online" | "offline"; url: string; shop: s
 interface MaterialFull extends MaterialSummary {
   notes: string; provenance: string; aliases: string[]; links: LinkRow[]; merged: { id: string; code: string; name: string; spec?: string }[];
   photos: { id: string; url: string; thumb: string; purchase_id: string | null; created_at: string; name: string; role?: PhotoRole; link_id?: string | null }[];
-  mesh_path: string; reusable_note: string; food_notice: string; requested_id: string;
+  mesh_path: string; mesh_assets?: MaterialMeshSummary | null; reusable_note: string; food_notice: string; requested_id: string;
   children?: MaterialSummary[];
   /** Quantity each task uses (a combo: its members added up). */
   usage_by_task: Record<string, { quantity: number; unit: string; reuse: boolean }>;
@@ -30,7 +30,8 @@ interface MaterialFull extends MaterialSummary {
   requested?: MaterialRef | null;
 }
 interface PurchaseRow { id: string; quantity: number; unit: string; purchased_on: string; note: string; source: string; actor: string; edits?: number;
-  voided: boolean; void_reason: string; area: { id: string; name: string } | null; photos: { id: string; thumb: string; url: string }[] }
+  voided: boolean; void_reason: string; area: { id: string; name: string } | null; photos: { id: string; thumb: string; url: string }[];
+  purchase_links?: ReceiptLink[] }
 
 export function MaterialDetailPage() {
   const { materialId } = useParams();
@@ -60,8 +61,11 @@ export function MaterialDetailPage() {
   const location = useLocation();
   const via = (location.state as { via?: MaterialRef } | null)?.via;
   const candidateBack = (location.state as { materialPhotosBack?: string } | null)?.materialPhotosBack;
-  const photoBack = candidateBack && /^\/material-photos(?:\?|$)/.test(candidateBack) ? candidateBack : undefined;
+  const photoBack = candidateBack && /^\/material-photos5?(?:\?|$)/.test(candidateBack) ? candidateBack : undefined;
   const photoState = { materialPhotosBack: photoBack };
+  const childPhotos = new Map(m?.child_photos?.map((child) => [child.id, child]));
+  const orderUrl = m?.ordering_link?.url.match(/https?:\/\/\S+/)?.[0];
+  const latestPurchase = purchases?.find((purchase) => !purchase.voided);
   useEffect(() => { if (m && m.id !== materialId) navigate(`/materials/${m.id}`, { replace: true, state: m.requested ? { via: m.requested } : null }); }, [m, materialId, navigate]);
   const unmerge = async (x: { id: string; code: string; name: string }) => {
     const r = await confirm({ title: `拆分 ${x.code} ${x.name}？`, confirmText: "拆分恢复",
@@ -97,7 +101,10 @@ export function MaterialDetailPage() {
     const data = new FormData();
     Array.from(files).forEach((f) => data.append("files", f));
     const id = toast.loading("正在上传照片…");
-    api.post(`/api/materials/${m.id}/photos`, data).then(() => { toast.success("照片已上传", { id }); client.invalidateQueries(); })
+    api.post<{ order_completed?: boolean }>(`/api/materials/${m.id}/photos`, data).then((result) => {
+      toast.success(result.order_completed ? "照片已上传，已登记采购" : "照片已上传", { id });
+      void client.invalidateQueries();
+    })
       .catch((e) => toast.error(errorMessage(e), { id }));
   };
 
@@ -121,7 +128,16 @@ export function MaterialDetailPage() {
               <p className="text-[13px] text-ink-3">{[m.brand, m.spec].filter(Boolean).join(" · ") || "未填写品牌和规格"}</p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {m.mesh_assets && (
+              <Button
+                variant="subtle"
+                icon={<Box className="size-4 text-accent" />}
+                onClick={() => navigate(`/meshes/${encodeURIComponent(m.mesh_assets!.capture_id)}`, { state: { fromMaterial: { id: m.id, code: m.code, name: m.name } } })}
+              >
+                {m.mesh_assets.has_main ? "3D Mesh · 已有主资产" : `3D Mesh · ${m.mesh_assets.unpromoted_count} 个候选`}
+              </Button>
+            )}
             <Button icon={<Pencil className="size-4" />} onClick={() => setEditing(true)}>编辑</Button>
             <Button icon={<ListPlus className="size-4" />} onClick={() => setAddToList(true)}>加入采购清单</Button>
             <Button variant="primary" icon={<ShoppingCart className="size-4" />}
@@ -172,8 +188,25 @@ export function MaterialDetailPage() {
 
       <div className="grid gap-6 px-8 pt-6 xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="min-w-0 space-y-6">
+          {(m.mesh_assets || m.mesh_path) && (
+            <MeshAssetsSection material={m} />
+          )}
           <section className="space-y-3">
             <SectionTitle extra={<Button size="sm" variant="ghost" icon={<Plus className="size-3.5" />} onClick={() => setLinkEdit("new")}>添加链接</Button>}>购买链接</SectionTitle>
+            {m.ordering && <Card className="space-y-1 border-accent/30 px-4 py-3 text-[13px]">
+              <div className="flex items-center gap-2 font-medium">本次采购链接
+                {m.ordering_link?.inferred && <Badge tone="amber">历史推定</Badge>}
+              </div>
+              {orderUrl ? <a href={orderUrl} target="_blank" rel="noreferrer"
+                className="block wrap-break-word text-accent-ink hover:underline">{m.ordering_link?.url}</a>
+                : <p className="text-ink-3">{m.ordering_link?.url || (m.ordering_link ? "无链接／线下采购" : "历史采购链接待确认")}</p>}
+            </Card>}
+            {!m.ordering && latestPurchase && <Card className="space-y-2 border-accent/30 px-4 py-3 text-[13px]">
+              <div className="flex flex-wrap items-center gap-2 font-medium">最近一次采购链接
+                <span className="text-[12px] font-normal text-ink-3">{dateText(latestPurchase.purchased_on)}</span>
+              </div>
+              <ReceiptLinks links={latestPurchase.purchase_links} />
+            </Card>}
             <Card className="divide-y divide-line">
               {m.links.filter((l) => !l.archived).map((l) => (
                 <div key={l.id} className="flex items-center gap-3 px-4 py-3">
@@ -218,8 +251,10 @@ export function MaterialDetailPage() {
                     <div className="text-[13.5px]"><b className="num">{qty(p.quantity)}</b> {p.unit}
                       {p.area && <span className="ml-2 text-[12px] text-ink-3">{p.area.name}</span>}
                       {p.source === "workbook" && <Badge className="ml-2">采购表</Badge>}
+                      {p.source === "photo" && <Badge tone="emerald" className="ml-2">照片确认</Badge>}
                       {p.voided && <Badge tone="rose" className="ml-2">已作废</Badge>}</div>
                     {p.note && <div className="text-[12.5px] text-ink-3">{p.note}</div>}
+                    <ReceiptLinks links={p.purchase_links} />
                     {p.photos.length > 0 && <div className="mt-2 flex gap-1.5">{p.photos.map((ph) => (
                       <a key={ph.id} href={ph.url} target="_blank" rel="noreferrer"><img src={ph.thumb} alt="" className="size-12 rounded-md object-cover ring-1 ring-line" /></a>))}</div>}
                   </div>
@@ -283,16 +318,41 @@ export function MaterialDetailPage() {
             <Row label="管理人">{m.manager || "—"}</Row>
             <Row label="存放/备忘">{m.memo || "—"}</Row>
             <Row label="别名">{m.aliases.length ? m.aliases.join("、") : "—"}</Row>
-            {m.mesh_path && <Row label="mesh"><span className="truncate font-mono text-[11.5px]">{m.mesh_path}</span></Row>}
+            {m.mesh_path && (
+              <Row label="mesh">
+                {m.mesh_assets ? (
+                  <Link
+                    to={`/meshes/${encodeURIComponent(m.mesh_assets.capture_id)}`}
+                    state={{ fromMaterial: { id: m.id, code: m.code, name: m.name } }}
+                    className="inline-flex items-center gap-1 font-mono text-[11.5px] text-accent-ink hover:underline"
+                  >
+                    <span className="break-all">{m.mesh_path}</span>
+                    <ExternalLink className="size-3 shrink-0" />
+                  </Link>
+                ) : (
+                  <span className="truncate font-mono text-[11.5px]">{m.mesh_path}</span>
+                )}
+              </Row>
+            )}
           </Card>
           {m.notes && <Card className="px-4 py-3 text-[13px] whitespace-pre-wrap text-ink-2">{m.notes}</Card>}
           {(m.has_children || m.parent_material_id) && <section className="space-y-2">
             <SectionTitle>组合物料</SectionTitle>
             {m.parent_material_id && <Link className="text-accent hover:underline" to={`/materials/${m.parent_material_id}`} state={photoState}>查看组合原条目</Link>}
-            {m.children?.map((child) => <Card key={child.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
-              <Link className="font-medium text-accent hover:underline" to={`/materials/${child.id}`} state={photoState}>{child.code} {child.name}</Link>
-              <span className="text-[13px] text-ink-3">{child.storage_box ? `第${child.storage_week ?? 0}周 · ${child.storage_box}` : "未登记箱号"}</span>
-            </Card>)}
+            {!!m.children?.length && <div className="grid grid-cols-2 gap-2 min-[500px]:grid-cols-3 lg:grid-cols-2">
+              {m.children.map((child) => {
+                const photo = childPhotos.get(child.id);
+                return <Card key={child.id} className="min-w-0 space-y-1.5 p-2.5">
+                  {photo?.url && photo.thumb && <a href={photo.url} target="_blank" rel="noreferrer"
+                    aria-label={`查看${child.name}完整大图`} className="block aspect-square overflow-hidden rounded-lg bg-sunken">
+                    <img src={photo.thumb} alt={child.name} loading="lazy" className="size-full object-contain" />
+                  </a>}
+                  <Link className="block wrap-break-word text-sm font-medium text-accent hover:underline"
+                    to={`/materials/${child.id}`} state={photoState}>{child.code} {child.name}</Link>
+                  <p className="text-[13px] text-ink-3">{child.storage_box ? `第${child.storage_week ?? 0}周 · ${child.storage_box}` : "未登记箱号"}</p>
+                </Card>;
+              })}
+            </div>}
           </section>}
           {m.merged.length > 0 && (
             <Card className="px-4 py-3 text-[12.5px]">
@@ -320,6 +380,29 @@ export function MaterialDetailPage() {
       <RecordPurchaseDialog target={buy} onOpenChange={(o) => !o && setBuy(null)} />
       <AddToListDialog open={addToList} onOpenChange={setAddToList} material={m} />
     </div>
+  );
+}
+
+const RECEIPT_LINK_BASIS = {
+  selected: "当时选定",
+  recorded: "采购时记录",
+  inferred: "历史推定",
+  workbook: "采购表记录",
+};
+
+function ReceiptLinks({ links }: { links?: ReceiptLink[] }) {
+  if (!links?.length) return <p className="text-[12px] text-ink-3">这笔采购未记录链接</p>;
+  return (
+    <ul className="space-y-1 text-[12.5px]">
+      {links.map((link) => {
+        const href = link.url.match(/https?:\/\/\S+/)?.[0];
+        return <li key={`${link.url}|${link.specification}`} className="flex flex-wrap items-baseline gap-x-2">
+          <span className="text-[11px] text-ink-3">{[RECEIPT_LINK_BASIS[link.basis], link.specification].filter(Boolean).join(" · ")}</span>
+          {href ? <a href={href} target="_blank" rel="noreferrer" className="min-w-0 wrap-break-word text-accent-ink hover:underline">{link.url}</a>
+            : <span className="min-w-0 wrap-break-word text-ink-2">{link.url}</span>}
+        </li>;
+      })}
+    </ul>
   );
 }
 
@@ -436,5 +519,247 @@ export function MergeDialog({ material, onClose, target }: { material: { id: str
         ))}
       </div>
     </Dialog>
+  );
+}
+
+
+function MeshAssetsSection({ material }: { material: MaterialFull }) {
+  const client = useQueryClient();
+  const confirm = useConfirm();
+  const ma = material.mesh_assets;
+  const fromState = { fromMaterial: { id: material.id, code: material.code, name: material.name } };
+
+  const setMainMut = useMutation({
+    mutationFn: ({ cid, ver }: { cid: string; ver: string }) =>
+      api.post<{ ok: boolean; demoted: string | null }>(`/api/meshes/objects/${encodeURIComponent(cid)}/set-main`, { ver }),
+    onSuccess: (res) => {
+      toast.success(res.demoted ? `已设为主资产（原主资产已自动备份为 ${res.demoted}）` : "已设为主资产");
+      void client.invalidateQueries({ queryKey: ["material", material.id] });
+      void client.invalidateQueries({ queryKey: ["meshes"] });
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+
+  if (!ma) {
+    return (
+      <section className="space-y-2">
+        <SectionTitle>3D Mesh 资产</SectionTitle>
+        <Card className="px-4 py-3 text-[13px] text-ink-3">
+          当前配置的 mesh 路径为 <span className="font-mono text-ink-2">{material.mesh_path}</span>（外部路径或未映射采集编号）。
+        </Card>
+      </section>
+    );
+  }
+
+  const cid = ma.capture_id;
+  const mainVer = ma.versions.find((v) => v.kind === "main") || null;
+  const mainSourceRun = ma.versions.find((v) => v.group === "main_source") || null;
+  const backups = ma.versions.filter((v) => v.group === "backup");
+  const unpromoted = ma.versions.filter((v) => v.group === "unpromoted");
+
+  const meshHref = (v: MeshVersion) => {
+    const q = new URLSearchParams({ ver: v.key });
+    if (v.kind === "run" && v.run_id) q.set("run", v.run_id);
+    return `/meshes/${encodeURIComponent(cid)}?${q.toString()}`;
+  };
+
+  const askPromote = async (v: MeshVersion) => {
+    const r = await confirm({
+      title: "设为主资产",
+      confirmText: "设为主资产",
+      body: (
+        <div className="space-y-2">
+          <p>
+            把 <b>{v.label}</b> 设为 <span className="font-mono">{material.code}</span>「{material.name}」的主资产（
+            <span className="font-mono text-[12px]">{ma.capture_dir}/{cid}_asset</span>）。
+          </p>
+          <p className="text-[12.5px] text-ink-3">
+            {ma.has_main
+              ? `现有主资产会自动重命名为 ${cid}_asset_backup_时间戳 作为历史备份保留。`
+              : "该采集物体目前尚未设置主资产。"}
+          </p>
+        </div>
+      ),
+    });
+    if (r.ok) setMainMut.mutate({ cid, ver: v.key });
+  };
+
+  return (
+    <section className="space-y-3">
+      <SectionTitle
+        extra={
+          <Link
+            to={`/meshes/${encodeURIComponent(cid)}`}
+            state={fromState}
+            className="inline-flex items-center gap-1 text-[12.5px] font-medium text-accent-ink hover:underline"
+          >
+            打开 Mesh 全版本工作台
+            <ArrowRight className="size-3.5" />
+          </Link>
+        }
+      >
+        3D Mesh 资产与候选版本
+        <span className="ml-2 rounded bg-sunken px-1.5 py-0.5 font-mono text-[12px] font-normal text-ink-2">{cid}</span>
+      </SectionTitle>
+
+      <Card className="divide-y divide-line overflow-hidden">
+        {/* 1. Main Asset */}
+        <div className="space-y-2 px-4 py-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[12.5px] font-semibold text-ink-2">
+              <Star className="size-3.5 text-emerald-600" />
+              <span>主资产</span>
+              {mainVer ? <Badge tone="emerald">已就绪</Badge> : <Badge tone="amber">尚未设置</Badge>}
+            </div>
+            {ma.joints && (ma.joints.joints > 0 || ma.joints.videos > 0) && (
+              <Badge tone="violet">
+                含关节补充 ({ma.joints.joints} 关节 · {ma.joints.videos} 视频)
+              </Badge>
+            )}
+          </div>
+
+          {mainVer ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200/80 bg-emerald-50/40 px-3.5 py-2.5">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-semibold text-ink">
+                  <span>{mainVer.name || cid}</span>
+                  {mainVer.urdf && <Badge tone="violet">URDF</Badge>}
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2 text-[12px] text-ink-3">
+                  <span className="font-mono">{cid}_asset</span>
+                  {mainVer.source_run && <span>· 来源 {mainVer.source_run}</span>}
+                  {mainVer.time && <span className="num">· {mainVer.time}</span>}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {mainSourceRun?.run_id && (
+                  <Link
+                    to={`/meshes/${encodeURIComponent(cid)}?run=${encodeURIComponent(mainSourceRun.run_id)}`}
+                    state={fromState}
+                    className="text-[12px] text-ink-3 hover:text-accent-ink hover:underline"
+                  >
+                    打开来源轮次
+                  </Link>
+                )}
+                <Link
+                  to={meshHref(mainVer)}
+                  state={fromState}
+                  className="inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2.5 text-[12.5px] font-medium text-white shadow-2xs hover:bg-accent-hover"
+                >
+                  查看主资产
+                  <ArrowRight className="size-3.5" />
+                </Link>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-dashed border-amber-300/80 bg-amber-50/40 px-3.5 py-2.5 text-[12.5px] text-amber-900">
+              尚未设置主资产。可点击下方任一候选版本跳转查看三维模型，或直接设为主资产。
+            </div>
+          )}
+        </div>
+
+        {/* 2. Backup Assets */}
+        <div className="space-y-2 px-4 py-3.5">
+          <div className="flex items-center gap-2 text-[12.5px] font-semibold text-ink-2">
+            <History className="size-3.5 text-sky-700" />
+            <span>历史备份 (Backup)</span>
+            <span className="num text-[12px] font-normal text-ink-3">{backups.length}</span>
+          </div>
+          {backups.length === 0 ? (
+            <div className="text-[12.5px] text-ink-3">暂无历史备份（替换主资产时原主资产会自动转为备份）。</div>
+          ) : (
+            <div className="space-y-1.5">
+              {backups.map((v) => (
+                <div
+                  key={v.key}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-canvas/50 px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium text-ink">
+                      <Badge tone="sky">备份</Badge>
+                      <span className="num">{v.short_label}</span>
+                      {v.urdf && <Badge tone="violet">URDF</Badge>}
+                    </div>
+                    <div className="truncate text-[11.5px] text-ink-3">
+                      {[v.source_run && `原来源 ${v.source_run}`, v.name !== cid ? v.name : null].filter(Boolean).join(" · ") || v.path}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {v.can_promote && (
+                      <Button size="sm" variant="ghost" loading={setMainMut.isPending} onClick={() => void askPromote(v)}>
+                        恢复为主资产
+                      </Button>
+                    )}
+                    <Link
+                      to={meshHref(v)}
+                      state={fromState}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2.5 text-[12.5px] font-medium text-ink hover:border-accent hover:text-accent-ink"
+                    >
+                      跳转查看
+                      <ArrowRight className="size-3" />
+                    </Link>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* 3. Unpromoted Meshes (refine_* runs, rework history, final_* raw scans) */}
+        <div className="space-y-2 px-4 py-3.5">
+          <div className="flex items-center gap-2 text-[12.5px] font-semibold text-ink-2">
+            <Layers className="size-3.5 text-amber-700" />
+            <span>尚未设置为资产的 Mesh</span>
+            <span className="num text-[12px] font-normal text-ink-3">{unpromoted.length}</span>
+          </div>
+          {unpromoted.length === 0 ? (
+            <div className="text-[12.5px] text-ink-3">当前无其他未设为主资产的候选版本。</div>
+          ) : (
+            <div className="space-y-1.5">
+              {unpromoted.map((v) => (
+                <div
+                  key={v.key}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-canvas/50 px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium text-ink">
+                      {v.kind === "run" ? (
+                        <Badge tone="amber">精修轮次</Badge>
+                      ) : v.kind === "history" ? (
+                        <Badge>返工前快照</Badge>
+                      ) : (
+                        <Badge tone="violet">原始重建</Badge>
+                      )}
+                      <span className="truncate font-mono text-[12.5px]">{v.short_label}</span>
+                      {v.urdf && <Badge tone="violet">URDF</Badge>}
+                      {v.rework_status === "running" && <Badge tone="amber">返工中</Badge>}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2 text-[11.5px] text-ink-3">
+                      {v.time && <span className="num">{v.time}</span>}
+                      {v.name && v.name !== cid && <span className="truncate">· {v.name}</span>}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {v.can_promote && (
+                      <Button size="sm" variant="subtle" loading={setMainMut.isPending} onClick={() => void askPromote(v)}>
+                        设为主资产
+                      </Button>
+                    )}
+                    <Link
+                      to={meshHref(v)}
+                      state={fromState}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2.5 text-[12.5px] font-medium text-ink hover:border-accent hover:text-accent-ink"
+                    >
+                      跳转查看
+                      <ArrowRight className="size-3" />
+                    </Link>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </Card>
+    </section>
   );
 }

@@ -194,7 +194,7 @@ def dashboard(db: Session = Depends(get_db)):
 
 
 @router.get("/search")
-def search(q: str = "", db: Session = Depends(get_db)):
+def search(request: Request, q: str = "", db: Session = Depends(get_db)):
     q = q.strip()
     if not q:
         return {"tasks": [], "materials": [], "scenes": []}
@@ -203,17 +203,19 @@ def search(q: str = "", db: Session = Depends(get_db)):
     ctx = task_reads.Context(db, tasks)
     pattern = like(q)
     digits = q.upper().removeprefix("M")
-    mat_cond = [Material.name.ilike(pattern), Material.spec.ilike(pattern)]
+    mat_cond = [Material.name.ilike(pattern), Material.spec.ilike(pattern), Material.mesh_path.ilike(pattern)]
     if digits.isdigit():
         mat_cond.append(Material.code == int(digits))
-    materials = db.scalars(select(Material).where(Material.merged_into_id.is_(None), or_(*mat_cond))
-                           .order_by(Material.archived_at.nulls_first(), Material.code.desc()).limit(8))
+    materials = list(db.scalars(select(Material).where(Material.merged_into_id.is_(None), or_(*mat_cond))
+                                .order_by(Material.archived_at.nulls_first(), Material.code.desc()).limit(8)))
     scenes = db.execute(select(Scene, Area).join(Area, Area.id == Scene.area_id)
                         .where(or_(Scene.name.ilike(pattern), Area.name.ilike(pattern)), Scene.archived_at.is_(None))
                         .limit(6)).all()
+    from ..services import meshes as mesh_svc
     return {
         "tasks": [task_reads.summary(t, ctx) for t in tasks],
         "materials": [{"id": str(m.id), "code": material_code(m), "name": m.name, "spec": m.spec,
-                       "archived": m.archived_at is not None} for m in materials],
+                       "archived": m.archived_at is not None,
+                       "capture_id": mesh_svc.capture_id_from_mesh_path(request.app.state.settings, m.mesh_path)} for m in materials],
         "scenes": [{"id": str(s.id), "name": s.name, "area": {"id": str(a.id), "name": a.name}} for s, a in scenes],
     }

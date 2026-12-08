@@ -47,6 +47,7 @@ export interface MaterialSummary {
   id: string; code: string; name: string; category: string; category_label: string; category_review?: boolean;
   structure: string; structure_label: string; brand: string; spec: string; manager: string; memo: string;
   requires_pose: boolean | null; reusable: boolean; ordering?: boolean; unsuitable: boolean; unsuitable_reason: string;
+  ordering_link?: { id: string | null; url: string; inferred?: boolean } | null;
   archived: boolean; merged_into_id: string | null;
   purchase: { status: PurchaseStatus; label: string; required: number; bought: number; outstanding: number };
   version: number; updated_at: string;
@@ -55,10 +56,17 @@ export interface MaterialSummary {
   storage_week?: number | null;
   parent_material_id?: string | null;
   has_children?: boolean;
+  child_photos?: { id: string; name: string; thumb: string | null; url: string | null }[];
   task_count?: number; link?: string | null; photo?: string | null; has_instance_photo?: boolean; similarity?: number; exact?: boolean;
   /** Set on a duplicate (merged) material: the material it reuses. */
   duplicate_of?: MaterialRef | null;
   task_link?: TaskLink;
+}
+
+export interface ReceiptLink {
+  url: string;
+  specification: string;
+  basis: "selected" | "recorded" | "inferred" | "workbook";
 }
 
 export interface MaterialRef { id: string; code: string; name: string }
@@ -86,4 +94,149 @@ export interface MaterialFacets {
   total: number; review: number; duplicates?: number;
   category: Record<string, number>; purchase: Record<string, number>; structure: Record<string, number>;
   pose: Record<string, number>; manager: Record<string, number>;
+}
+
+
+/* ── 3D Mesh asset & refinement types ── */
+
+export type MeshVersionKind = "main" | "backup" | "run" | "history" | "raw";
+export type MeshVersionGroup = "main" | "backup" | "unpromoted" | "main_source";
+
+export interface MeshVersion {
+  key: string;
+  kind: MeshVersionKind;
+  group: MeshVersionGroup;
+  label: string;
+  short_label: string;
+  name: string;
+  path: string;
+  entry_obj: string;
+  urdf: string | null;
+  time: string;
+  mtime_ns: number;
+  source_run: string | null;
+  source_path: string | null;
+  source_kind: string | null;
+  run_id: string | null;
+  is_main_source: boolean;
+  approved_at: string | null;
+  rework_status: "running" | "done" | "failed" | null;
+  can_promote: boolean;
+}
+
+export interface MeshJointsSummary {
+  joints: number;
+  videos: number;
+  notes: boolean;
+  pending: boolean;
+  updated_at: string | null;
+}
+
+export interface MaterialMeshSummary {
+  capture_id: string;
+  capture_dir: string;
+  capture_exists: boolean;
+  has_main: boolean;
+  backups_count: number;
+  unpromoted_count: number;
+  joints: MeshJointsSummary | null;
+  versions: MeshVersion[];
+}
+
+export interface MeshRunSummary {
+  id: string;
+  name: string;
+  path: string;
+  objects: number;
+  approved: number;
+  reworking: number;
+  modified: string;
+}
+
+export interface MeshLinkedMaterial {
+  id: string;
+  code: string;
+  name: string;
+  category?: string;
+  category_label: string;
+  structure?: string;
+  structure_label?: string;
+  brand: string;
+  spec: string;
+  storage_box: string | null;
+  storage_week?: number | null;
+  requires_pose: boolean | null;
+  manager?: string;
+  notes?: string;
+  archived: boolean;
+  mesh_path?: string;
+  thumb?: string | null;
+  photos?: { id: string; role: "instance" | "demo"; name: string; created_at: string; url: string; thumb: string }[];
+}
+
+export interface MeshCatalogItem {
+  id: string;
+  has_capture: boolean;
+  has_main: boolean;
+  backups_count: number;
+  runs_count: number;
+  raw_count: number;
+  runs: string[];
+  has_joints: boolean;
+  materials: MeshLinkedMaterial[];
+}
+
+export interface MeshCatalogResponse {
+  counts: {
+    total: number;
+    has_main: number;
+    pending_main: number;
+    has_backup: number;
+    linked: number;
+    unlinked: number;
+  };
+  runs: MeshRunSummary[];
+  items: MeshCatalogItem[];
+}
+
+export interface MeshReworkInfo {
+  status: "running" | "done" | "failed";
+  comment: string;
+  agent: string;
+  actor?: string;
+  started: string;
+  started_ts: number;
+  finished?: string;
+  pid?: number;
+  snapshot?: string;
+  log?: string;
+  urdf?: boolean;
+  joints?: { joints: number; videos: number; rev: number; file: string };
+}
+
+export interface MeshObjectDetail {
+  id: string;
+  name: string;
+  selected_ver: string | null;
+  selected: MeshVersion | null;
+  readme: string;
+  scores: string;
+  files: string[];
+  has_main: boolean;
+  backups_count: number;
+  unpromoted_count: number;
+  capture_dir: string;
+  capture_exists: boolean;
+  joints: MeshJointsSummary | null;
+  run_context: {
+    run_id: string;
+    run_name: string;
+    run_root: string;
+    has_delivery: boolean;
+    approved_at: string | null;
+    rework: MeshReworkInfo | null;
+  } | null;
+  versions: MeshVersion[];
+  materials: MeshLinkedMaterial[];
+  agents: string[];
 }

@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { NavLink, Outlet, useLocation } from "react-router";
 import { useQuery } from "@tanstack/react-query";
-import { ClipboardCheck, LayoutGrid, ListChecks, Map, Package, Search, ShoppingCart, UserRound, WifiOff } from "lucide-react";
+import { Box, ClipboardCheck, LayoutGrid, ListChecks, Map, Package, Search, ShoppingCart, UserRound, WifiOff } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAccount, useIdentity, useLiveUpdates } from "@/lib/hooks";
 import { cx, Kbd } from "@/ui/core";
@@ -14,6 +14,7 @@ const NAV = [
   { to: "/areas", label: "场景", icon: Map },
   { to: "/review", label: "审核", icon: ClipboardCheck, badge: "review" },
   { to: "/materials", label: "物料", icon: Package },
+  { to: "/meshes", label: "Mesh", icon: Box },
   { to: "/purchasing", label: "采购", icon: ShoppingCart },
 ] as const;
 
@@ -41,7 +42,7 @@ export function Shell() {
   }, []);
   useEffect(() => { if (!identity) setIdentityOpen(true); }, [identity]);
 
-  const fullBleed = location.pathname.startsWith("/review/session");
+  const fullBleed = location.pathname.startsWith("/review/session") || /^\/meshes\/.+/.test(location.pathname);
 
   return (
     <div className="flex h-dvh overflow-hidden">

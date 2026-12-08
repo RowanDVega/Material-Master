@@ -54,11 +54,12 @@ export function useLiveUpdates() {
     let source: EventSource | null = null;
     let retry: number | undefined;
     const topicKeys: Record<string, string[][]> = {
-      tasks: [["tasks"], ["task"], ["dashboard"], ["areas"], ["counts"], ["search"]],
+      tasks: [["tasks"], ["task"], ["dashboard"], ["areas"], ["counts"], ["search"], ["materials"]],
       reviews: [["reviews"], ["review-stats"], ["dashboard"]],
-      materials: [["materials"], ["material"], ["dashboard"]],
+      materials: [["materials"], ["material"], ["dashboard"], ["meshes"]],
+      meshes: [["meshes"], ["material"], ["materials"]],
       purchasing: [["purchasing"], ["material"], ["materials"], ["dashboard"], ["areas"]],
-      areas: [["areas"], ["dashboard"]],
+      areas: [["areas"], ["dashboard"], ["materials"]],
     };
     const connect = () => {
       source = new EventSource("/api/events");

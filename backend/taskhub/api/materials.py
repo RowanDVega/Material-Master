@@ -1,17 +1,19 @@
 """Materials catalogue."""
 from datetime import datetime, timezone
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, or_, select
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from ..deps import get_actor, get_db
 from ..errors import invalid
 from ..events import bus
-from ..models import Area, AuditLog, Material, MaterialLink, StoredFile, Task, TaskMaterial
+from ..models import AuditLog, Material, MaterialLink, StoredFile
 from ..services import files as storage
+from ..services import purchasing as purchases
 from ..services.common import audit, check_version, get
 from ..services import materials as svc
 
@@ -31,18 +33,20 @@ def list_materials(db: Session = Depends(get_db), q: str = "", category: str | N
                    structure: str | None = None, manager: str | None = None, purchase: str | None = None,
                    has_link: bool | None = None, pose: str | None = None, archived: bool = False,
                    review: bool = False, sort: str = "code", page: int = 1, page_size: int = 50,
-                   duplicates: str = ""):
+                   duplicates: str = "", area_id: UUID | None = None, scene_id: UUID | None = None):
     stmt = svc.query(db, q=q, category=category, structure=structure, manager=manager, has_link=has_link,
-                     pose=pose, archived=archived, review=review, sort=sort, duplicates=duplicates)
+                     pose=pose, archived=archived, review=review, sort=sort, duplicates=duplicates,
+                     area_id=area_id, scene_id=scene_id)
     return svc.page(db, stmt, page, page_size, purchase)
 
 
 @router.get("/facets")
 def facets(db: Session = Depends(get_db), q: str = "", category: str | None = None, structure: str | None = None,
            manager: str | None = None, purchase: str | None = None, pose: str | None = None, archived: bool = False,
-           review: bool = False, duplicates: str = ""):
+           review: bool = False, duplicates: str = "", area_id: UUID | None = None, scene_id: UUID | None = None):
     return svc.facets(db, q=q, archived=archived, review=review, duplicates=duplicates, category=category,
-                      structure=structure, manager=manager, purchase=purchase, pose=pose)
+                      structure=structure, manager=manager, purchase=purchase, pose=pose,
+                      area_id=area_id, scene_id=scene_id)
 
 
 @router.get("/similar")
@@ -118,26 +122,18 @@ def storage_boxes(request: Request, with_materials: bool = False, db: Session = 
 
 @router.get("/photo-registrations")
 def photo_registrations(q: str = "", page: int = 1, page_size: int = 40, area_id: UUID | None = None,
-                        include_all: bool = False, has_link: bool | None = None, db: Session = Depends(get_db)):
-    stmt = svc.query(db, q=q)
+                        include_all: bool = False, has_link: bool | None = None,
+                        purchase: Literal["ordering"] | None = None, db: Session = Depends(get_db)):
+    stmt = svc.query(db, q=q, area_id=area_id)
+    if purchase == "ordering":
+        stmt = stmt.where(Material.ordering.is_(True))
     if has_link is not None:
         linked = select(MaterialLink.material_id).where(MaterialLink.archived_at.is_(None), svc.PURCHASE_URL_FILTER)
         stmt = stmt.where(Material.id.in_(linked) if has_link else Material.id.not_in(linked))
-    if area_id:
-        active_area = select(Area.id).where(Area.id == area_id, Area.archived_at.is_(None))
-        combo = aliased(Task)
-        used = (select(TaskMaterial.material_id).join(Task, Task.id == TaskMaterial.task_id)
-                .outerjoin(combo, combo.id == Task.combo_id)
-                .where(Task.archived_at.is_(None), combo.archived_at.is_(None),
-                       or_(Task.area_id.in_(active_area), combo.area_id.in_(active_area))))
-        stmt = stmt.where(or_(
-            Material.photo_area_id.in_(active_area),
-            and_(Material.photo_area_id.is_(None), Material.id.in_(used)),
-        ))
-    elif not include_all:
+    if not area_id and not include_all:
         registered = select(AuditLog.entity_id).where(AuditLog.entity == "material", AuditLog.action == PHOTO_REGISTRATION)
         stmt = stmt.where(Material.id.in_(registered), Material.photo_area_id.is_(None))
-    return svc.page(db, stmt, page, page_size, purchase_url_only=True)
+    return svc.page(db, stmt, page, page_size, purchase, purchase_url_only=True, include_child_photos=True)
 
 
 @router.post("/photo-registrations")
@@ -168,8 +164,7 @@ def register_with_photo(request: Request, name: str = Form(""), file: UploadFile
 
     if target_id:
         material = svc.resolve(db, target_id)
-        if box is not None or requires_pose is not None:
-            db.refresh(material, with_for_update=True)
+        parent = purchases.lock_photo_material(db, material)
         if material.archived_at:
             raise invalid("目标物料已归档，无法更新。")
         if box is not None and material.has_children:
@@ -242,8 +237,9 @@ def register_with_photo(request: Request, name: str = Form(""), file: UploadFile
                         new_link_id = explicit_link_id
                     elif len(active_links) == 1:
                         new_link_id = active_links[0].id
-            db.add(StoredFile(kind="photo", material_id=material.id, link_id=new_link_id,
-                              original_name=(file.filename or "")[:300], **meta))
+            saved = StoredFile(kind="photo", role="instance", material_id=material.id, link_id=new_link_id,
+                               original_name=(file.filename or "")[:300], **meta)
+            db.add(saved)
             if box is not None:
                 material.storage_box = box
                 material.storage_week = week
@@ -260,12 +256,14 @@ def register_with_photo(request: Request, name: str = Form(""), file: UploadFile
                   replaced_photos=replaced_photos, link_saved=bool(validated_link),
                   link_id=str(new_link_id) if new_link_id else None,
                   storage_box=material.storage_box, storage_week=material.storage_week, requires_pose=material.requires_pose)
+            order_completed = purchases.complete_uploaded_photo(db, material, saved, actor, parent)
             db.commit()
         except Exception:
+            db.rollback()
             storage.remove_photo(root, meta["storage_key"])
             raise
-        bus.publish("materials", "purchasing")
-        return svc.summary(material)
+        bus.publish("materials", "purchasing", "tasks")
+        return svc.summary(material) | {"order_completed": order_completed}
 
     area_id = svc.validate_photo_area(db, area_id)
     if (require_purchase_link or clean_link) and not svc.has_purchase_url(clean_link[:4000]):
@@ -299,13 +297,15 @@ def split_material(material_id: UUID, request: Request, expected_version: int = 
                    db: Session = Depends(get_db), actor: str = Depends(get_actor)):
     parent = get(db, Material, material_id, "物料", lock=True)
     check_version(parent, expected_version)
-    if parent.archived_at or parent.merged_into_id or parent.parent_material_id or parent.has_children:
+    if parent.archived_at or parent.merged_into_id or parent.parent_material_id:
         raise invalid("该物料当前无法拆分。")
-    if len(names) < 2 or len(names) != len(files) or any(not name.strip() for name in names):
-        raise invalid("请填写至少两个子条目，并为每个子条目提供名称和照片。")
+    minimum_parts = 1 if parent.has_children else 2
+    if len(names) < minimum_parts or len(names) != len(files) or any(not name.strip() for name in names):
+        raise invalid(f"请填写至少 {minimum_parts} 个子条目，并为每个子条目提供名称和照片。")
     root = request.app.state.settings.files_dir
     keys = []
     children = []
+    photos = []
     try:
         for name, file in zip(names, files, strict=True):
             image = file.file.read(storage.MAX_PHOTO_BYTES + 1)
@@ -318,11 +318,18 @@ def split_material(material_id: UUID, request: Request, expected_version: int = 
             child.category_review = True
             meta = storage.save_photo(root, image)
             keys.append(meta["storage_key"])
-            db.add(StoredFile(kind="photo", material_id=child.id, original_name=(file.filename or "")[:300], **meta))
+            photo = StoredFile(kind="photo", role="instance", material_id=child.id,
+                               original_name=(file.filename or "")[:300], **meta)
+            db.add(photo)
+            photos.append(photo)
             audit(db, "material", child.id, PHOTO_REGISTRATION, actor, parent_material_id=parent.id)
             children.append(child)
         parent.version += 1
         audit(db, "material", parent.id, "split_children", actor, children=[str(child.id) for child in children])
+        order_completed = purchases.complete_group_order_from_photo(db, parent, photos[0], actor)
+        if photos[0].purchase_id:
+            for photo in photos[1:]:
+                photo.purchase_id = photos[0].purchase_id
         db.commit()
     except Exception:
         db.rollback()
@@ -330,7 +337,7 @@ def split_material(material_id: UUID, request: Request, expected_version: int = 
             storage.remove_photo(root, key)
         raise
     bus.publish("materials", "purchasing", "tasks")
-    return {"children": [svc.summary(child) for child in children]}
+    return {"children": [svc.summary(child) for child in children], "order_completed": order_completed}
 
 
 class ChildBoxChoice(BaseModel):
@@ -371,20 +378,27 @@ def assign_child_boxes(material_id: UUID, payload: ChildBoxes, request: Request,
     return {"children": [svc.summary(child) for child in children]}
 
 
+def _detail_with_meshes(request: Request, db: Session, material_id) -> dict:
+    from ..services import meshes
+    d = svc.detail(db, material_id)
+    d["mesh_assets"] = meshes.material_mesh_summary(request.app.state.settings, d.get("mesh_path", ""))
+    return d
+
+
 @router.get("/{material_id}")
-def get_material(material_id: str, db: Session = Depends(get_db)):
-    return svc.detail(db, material_id)
+def get_material(material_id: str, request: Request, db: Session = Depends(get_db)):
+    return _detail_with_meshes(request, db, material_id)
 
 
 @router.post("")
-def create_material(payload: dict = Body(...), db: Session = Depends(get_db), actor: str = Depends(get_actor)):
+def create_material(request: Request, payload: dict = Body(...), db: Session = Depends(get_db), actor: str = Depends(get_actor)):
     m = svc.create(db, payload, actor)
     if isinstance(wanted := payload.get("add_to_list"), dict):  # 注册后加入采购清单 — same transaction
         from ..services import purchasing
         purchasing.add_request(db, {"material_id": m.id, "quantity": wanted.get("quantity", 1),
                                     "unit": wanted.get("unit"), "note": wanted.get("note")}, actor)
     _done(db)
-    return svc.detail(db, m.id)
+    return _detail_with_meshes(request, db, m.id)
 
 
 @router.patch("/{material_id}")
@@ -394,53 +408,53 @@ def update_material(material_id: UUID, request: Request, payload: dict = Body(..
         raise invalid(PHOTO_AREA_REFRESH)
     m = svc.update_material(db, material_id, payload, actor, storage_boxes=request.app.state.settings.storage_boxes)
     keys = set(payload.keys()) - {"expected_version"}
-    if keys == {"notes"}:
+    if keys and keys <= {"notes", "purchase_link_url"}:
         db.commit()
-        bus.publish("materials")
+        bus.publish("materials", "purchasing")
     else:
         _done(db)
-    return svc.detail(db, m.id)
+    return _detail_with_meshes(request, db, m.id)
 
 
 @router.post("/{material_id}/archive")
-def archive(material_id: UUID, payload: dict = Body(default={}), db: Session = Depends(get_db),
+def archive(material_id: UUID, request: Request, payload: dict = Body(default={}), db: Session = Depends(get_db),
             actor: str = Depends(get_actor)):
     m = svc.set_archived(db, material_id, payload.get("archived", True), actor)
     _done(db)
-    return svc.detail(db, m.id)
+    return _detail_with_meshes(request, db, m.id)
 
 
 @router.post("/{material_id}/links")
-def add_link(material_id: UUID, payload: dict = Body(...), db: Session = Depends(get_db),
+def add_link(material_id: UUID, request: Request, payload: dict = Body(...), db: Session = Depends(get_db),
              actor: str = Depends(get_actor)):
     svc.save_link(db, material_id, payload, actor)
     db.commit()
-    bus.publish("materials")
-    return svc.detail(db, material_id)
+    bus.publish("materials", "purchasing")
+    return _detail_with_meshes(request, db, material_id)
 
 
 @router.put("/{material_id}/links/{link_id}")
-def update_link(material_id: UUID, link_id: UUID, payload: dict = Body(...), db: Session = Depends(get_db),
+def update_link(material_id: UUID, link_id: UUID, request: Request, payload: dict = Body(...), db: Session = Depends(get_db),
                 actor: str = Depends(get_actor)):
     svc.save_link(db, material_id, payload, actor, link_id)
     db.commit()
-    bus.publish("materials")
-    return svc.detail(db, material_id)
+    bus.publish("materials", "purchasing")
+    return _detail_with_meshes(request, db, material_id)
 
 
 @router.post("/{material_id}/merge")
-def merge(material_id: UUID, payload: dict = Body(...), db: Session = Depends(get_db),
+def merge(material_id: UUID, request: Request, payload: dict = Body(...), db: Session = Depends(get_db),
           actor: str = Depends(get_actor)):
     target = svc.merge(db, material_id, payload.get("target_id"), actor)
     _done(db)
-    return svc.detail(db, target.id)
+    return _detail_with_meshes(request, db, target.id)
 
 
 @router.post("/{material_id}/unmerge")
-def unmerge(material_id: UUID, db: Session = Depends(get_db), actor: str = Depends(get_actor)):
+def unmerge(material_id: UUID, request: Request, db: Session = Depends(get_db), actor: str = Depends(get_actor)):
     source = svc.unmerge(db, material_id, actor)
     _done(db)
-    return svc.detail(db, source.id)
+    return _detail_with_meshes(request, db, source.id)
 
 
 @router.post("/distinct")

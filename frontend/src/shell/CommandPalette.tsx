@@ -11,7 +11,7 @@ import { TaskStatusBadge } from "@/ui/status";
 
 interface Results {
   tasks: TaskSummary[];
-  materials: { id: string; code: string; name: string; spec: string; archived: boolean }[];
+  materials: { id: string; code: string; name: string; spec: string; archived: boolean; capture_id?: string | null }[];
   scenes: { id: string; name: string; area: { id: string; name: string } }[];
 }
 
@@ -28,8 +28,13 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
     return [
       ...data.tasks.map((t) => ({ key: "t" + t.id, to: `/tasks/${t.id}`, icon: <ListChecks className="size-4" />,
         title: t.name_zh || t.name_en, meta: `${t.code} · ${t.area?.name ?? ""}`, extra: <TaskStatusBadge status={t.status} /> })),
-      ...data.materials.map((m) => ({ key: "m" + m.id, to: `/materials/${m.id}`, icon: <Box className="size-4" />,
-        title: m.name, meta: `${m.code}${m.spec ? " · " + m.spec : ""}`, extra: m.archived ? <span className="text-[12px] text-ink-3">已归档</span> : null })),
+      ...data.materials.flatMap((m) => [
+        { key: "m" + m.id, to: `/materials/${m.id}`, icon: <Box className="size-4" />,
+          title: m.name, meta: `${m.code}${m.spec ? " · " + m.spec : ""}${m.capture_id ? " · Mesh " + m.capture_id : ""}`,
+          extra: m.archived ? <span className="text-[12px] text-ink-3">已归档</span> : null },
+        ...(m.capture_id ? [{ key: "mesh" + m.id, to: `/meshes/${encodeURIComponent(m.capture_id)}`, icon: <Box className="size-4 text-accent" />,
+          title: `查看 3D Mesh · ${m.name}`, meta: `${m.code} · 采集编号 ${m.capture_id}`, extra: null }] : []),
+      ]),
       ...data.scenes.map((s) => ({ key: "s" + s.id, to: `/areas/${s.area.id}?scene=${s.id}`, icon: <MapPin className="size-4" />,
         title: s.name, meta: s.area.name, extra: null })),
     ];

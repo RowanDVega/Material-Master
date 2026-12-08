@@ -18,6 +18,8 @@ import { AreaDetailPage, AreasPage } from "./pages/areas/Areas";
 import { MaterialsPage } from "./pages/materials/Materials";
 import { MaterialDetailPage } from "./pages/materials/MaterialDetail";
 import { MaterialInboxPage } from "./pages/materials/MaterialInbox";
+import { MeshHubPage } from "./pages/meshes/MeshHub";
+import { MeshDetailPage } from "./pages/meshes/MeshDetail";
 import { PurchasingPage } from "./pages/purchasing/Purchasing";
 import { MaterialPhotosPage } from "./pages/purchasing/MaterialPhotos";
 
@@ -30,6 +32,7 @@ const Placeholder = ({ title }: { title: string }) => <div className="p-10 text-
 
 const router = createBrowserRouter([
   { path: "/material-photos", element: <MaterialPhotosPage /> },
+  { path: "/material-photos5", element: <MaterialPhotosPage /> },
   {
     element: <Shell />,
     children: [
@@ -47,6 +50,8 @@ const router = createBrowserRouter([
       { path: "/materials", element: <MaterialsPage /> },
       { path: "/materials/inbox", element: <MaterialInboxPage /> },
       { path: "/materials/:materialId", element: <MaterialDetailPage /> },
+      { path: "/meshes", element: <MeshHubPage /> },
+      { path: "/meshes/:captureId", element: <MeshDetailPage /> },
       { path: "/purchasing", element: <PurchasingPage /> },
       { path: "*", element: <Placeholder title="页面不存在" /> },
     ],
