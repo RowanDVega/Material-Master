@@ -18,6 +18,7 @@ dependencies = [
   "rapidfuzz>=3.14",
   "pyyaml>=6",
   "defusedxml>=0.7",
+  "playwright>=1.50",
 ]
 
 [project.optional-dependencies]

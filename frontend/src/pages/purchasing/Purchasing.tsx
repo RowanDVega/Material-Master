@@ -1,14 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type Ref } from "react";
 import { Link, useSearchParams } from "react-router";
 import { keepPreviousData, replaceEqualDeep, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Download, ExternalLink, FileSpreadsheet, ImagePlus, Image as ImageIcon, Link2, Package, Plus, Search, ShoppingCart, Upload } from "lucide-react";
-import { api, errorMessage } from "@/lib/api";
+import { ClipboardPaste, Download, ExternalLink, FileSpreadsheet, ImagePlus, Image as ImageIcon, Link2, Package, Plus, Search, ShoppingCart, Upload } from "lucide-react";
+import { api, ApiError, errorMessage } from "@/lib/api";
 import { dateText, qty } from "@/lib/format";
 import { useDebounced, usePlaceIcons } from "@/lib/hooks";
 import type { MaterialSummary } from "@/lib/types";
 import { Page, PageHeader } from "@/shell/Shell";
-import { Badge, Button, Card, Checkbox, cx, Empty, Input, Segmented, Skeleton, Textarea, Tip } from "@/ui/core";
+import { Badge, Button, Card, Checkbox, cx, Empty, Field, Input, Segmented, Select, Skeleton, Textarea, Tip } from "@/ui/core";
 import { Dialog, useConfirm } from "@/ui/overlay";
 import { DuplicateBadge, PurchaseBadge, TaskLinkBadge } from "@/ui/status";
 import { PlaceGlyph } from "@/ui/glyphs";
@@ -61,7 +61,10 @@ export function PurchasingPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [history, setHistory] = useState<Item | null>(null);
+  const [orderFor, setOrderFor] = useState<Item | null>(null);
   const [photo, setPhoto] = useState<{ material: Item; file: File; intent: PhotoIntent } | null>(null);
+  const [pasteTarget, setPasteTarget] = useState<Item | null>(null);
+  const [stationSyncOpen, setStationSyncOpen] = useState(false);
   const photoInput = useRef<HTMLInputElement>(null);
   const photoTarget = useRef<{ material: Item; intent: PhotoIntent } | null>(null);
   const client = useQueryClient();
@@ -97,7 +100,7 @@ export function PurchasingPage() {
   });
   async function changeStatus(m: Item, status: "ordering" | "normal" | "reuse" | "unsuitable") {
     if (status === "ordering") {
-      updateStatus.mutate({ m, changes: { ordering: true, reusable: false, reusable_note: "", unsuitable: false, unsuitable_reason: "" } });
+      setOrderFor(m);
       return;
     }
     if (status === "normal") {
@@ -124,12 +127,12 @@ export function PurchasingPage() {
       form.append("mode", mode);
       if (link?.trim()) form.append("link", link.trim());
       if (linkId) form.append("link_id", linkId);
-      return api.post("/api/materials/photo-registrations", form);
+      return api.post<{ order_completed?: boolean }>("/api/materials/photo-registrations", form);
     },
-    onSuccess: (_, vars) => {
+    onSuccess: (result, vars) => {
       setPhoto(null);
       toast.success(
-        vars.mode === "supplement" ? "已补充照片"
+        result.order_completed ? "照片已上传，已登记采购" : vars.mode === "supplement" ? "已补充照片"
           : vars.mode === "overwrite" ? "已覆盖图片和链接"
           : "已追加一组"
       );
@@ -137,13 +140,14 @@ export function PurchasingPage() {
     },
   });
   const choosePhoto = (m: Item, intent: PhotoIntent) => { photoTarget.current = { material: m, intent }; photoInput.current?.click(); };
-  const actions = { onBuy: buyRow, onHistory: setHistory, onStatus: changeStatus, onPhoto: choosePhoto };
+  const actions = { onBuy: buyRow, onHistory: setHistory, onStatus: changeStatus, onPhoto: choosePhoto, onPasteDemo: setPasteTarget };
 
   return (
     <>
       <PageHeader title="采购" subtitle="根据已发布的任务自动算出要买什么：同一区的用量相加，各区共用物料，按用量最多的区备货。"
         actions={<>
           <Link className="rounded-lg border border-line bg-surface px-3 py-2 text-[13.5px] font-medium hover:border-line-strong" to="/material-photos">物料拍照</Link>
+          <Button icon={<ImageIcon className="size-4" />} onClick={() => setStationSyncOpen(true)}>自动抓商品图</Button>
           <Button icon={<Plus className="size-4" />} onClick={() => setAddOpen(true)}>加入物料</Button>
           <Button icon={<Upload className="size-4" />} onClick={() => setImportOpen(true)}>上传采购表</Button>
           <Button variant="primary" icon={<Download className="size-4" />} onClick={() => setExportOpen(true)}>导出采购表</Button>
@@ -209,6 +213,9 @@ export function PurchasingPage() {
         onCancel={() => { if (!upload.isPending) { upload.reset(); setPhoto(null); } }}
         onRetake={(e) => { const file = readPhoto(e); if (file) { upload.reset(); setPhoto({ ...photo, file }); } }}
         onConfirm={(opts) => upload.mutate({ ...photo, ...opts })} />}
+      {orderFor && <OrderingDialog material={orderFor} onClose={() => setOrderFor(null)} />}
+      {pasteTarget && <PasteDemoDialog material={pasteTarget} onClose={() => setPasteTarget(null)} onSaved={() => { setPasteTarget(null); void refresh(); }} />}
+      {stationSyncOpen && <StationPhotoSyncDialog area={area} onClose={() => { setStationSyncOpen(false); void refresh(); }} />}
       <ExportDialog open={exportOpen} onOpenChange={setExportOpen} areas={areas ?? []} initial={area} />
       <ImportDialog open={importOpen} onOpenChange={setImportOpen} />
       <AddToListDialog open={addOpen} onOpenChange={setAddOpen} />
@@ -227,10 +234,16 @@ function TailHeader({ title, hint }: { title: string; hint: string }) {
   );
 }
 
-function Row({ m, area, onBuy, onHistory, onStatus, onPhoto, tail }: {
+function Row({ m, area, onBuy, onHistory, onStatus, onPhoto, onPasteDemo, tail }: {
   m: Item; area: string; tail?: boolean; onBuy: (m: Item) => void; onHistory: (m: Item) => void;
   onStatus: (m: Item, status: "ordering" | "normal" | "reuse" | "unsuitable") => void; onPhoto: (m: Item, intent: PhotoIntent) => void;
+  onPasteDemo: (m: Item) => void;
 }) {
+  const fields = useRef<QuickFieldsHandle>(null);
+  const afterSave = async (action: (item: Item) => void) => {
+    const item = fields.current ? await fields.current.flush() : m;
+    if (item) action(item);
+  };
   const dash = <span className="text-ink-3">—</span>;
   return (
     <tr className={cx("border-b border-line/70 last:border-0 hover:bg-[#f8f6ef]", m.duplicate_of && "opacity-80")}>
@@ -273,27 +286,39 @@ function Row({ m, area, onBuy, onHistory, onStatus, onPhoto, tail }: {
       </td>
       <td className="px-2 py-2 pr-4">
         {!m.duplicate_of && <>
-          <QuickFields material={m} />
+          <QuickFields material={m} ref={fields} />
+          {m.ordering && <p className="mt-1 flex flex-wrap items-center gap-1 text-[12px] text-ink-3">
+            <span>本次采购</span>
+            {m.ordering_link?.url ? (
+              <a href={m.ordering_link.url.match(/https?:\/\/\S+/)?.[0]} target="_blank" rel="noreferrer"
+                title={m.ordering_link.url} className="min-w-0 truncate text-accent-ink hover:underline">
+                {m.ordering_link.inferred ? "历史推定链接" : "打开已选链接"}
+              </a>
+            ) : <span>{m.ordering_link ? "无链接／线下" : "历史链接待确认"}</span>}
+          </p>}
           <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1">
             {(() => { const href = m.link?.match(/https?:\/\/\S+/)?.[0]; return href ? <Tip text={m.link_spec || m.link}><a href={href} target="_blank" rel="noreferrer" aria-label="打开购买链接"
               className="grid size-7 place-items-center rounded-lg text-ink-3 hover:bg-sunken hover:text-accent"><ExternalLink className="size-3.5" /></a></Tip> : null; })()}
+            <Button size="sm" variant="ghost" icon={<ClipboardPaste className="size-3.5" />} onClick={() => onPasteDemo(m)}>贴商品图</Button>
             <Button size="sm" variant="ghost" icon={<ImagePlus className="size-3.5" />} onClick={() => onPhoto(m, "supplement")}>补照片</Button>
             <Button size="sm" variant="ghost" onClick={() => onPhoto(m, "pair")}>追加/覆盖</Button>
             <Button size="sm" variant={m.purchase.outstanding > 0 ? "secondary" : "ghost"} icon={<ShoppingCart className="size-3.5" />}
-              onClick={() => onBuy(m)}>记录采购</Button>
+              onClick={() => void afterSave(onBuy)}>记录采购</Button>
           </div>
           <div className="mt-1 flex flex-wrap items-center justify-end gap-1">
-            {m.purchase.status !== "ordering" && m.purchase.status !== "covered" && (
-              <Button size="sm" variant="ghost" onClick={() => onStatus(m, "ordering")}>采购中</Button>
+            {m.purchase.status !== "covered" && (
+              <Button size="sm" variant="ghost" onClick={() => void afterSave((item) => onStatus(item, "ordering"))}>
+                {m.ordering ? "修改采购链接" : "采购中"}
+              </Button>
             )}
             {(!m.reusable || m.unsuitable) && (
-              <Button size="sm" variant="ghost" onClick={() => onStatus(m, "reuse")}>复用已有</Button>
+              <Button size="sm" variant="ghost" onClick={() => void afterSave((item) => onStatus(item, "reuse"))}>复用已有</Button>
             )}
             {!m.unsuitable && (
-              <Button size="sm" variant="ghost" className="text-rose-700 hover:bg-rose-50 hover:text-rose-800" onClick={() => onStatus(m, "unsuitable")}>不适用</Button>
+              <Button size="sm" variant="ghost" className="text-rose-700 hover:bg-rose-50 hover:text-rose-800" onClick={() => void afterSave((item) => onStatus(item, "unsuitable"))}>不适用</Button>
             )}
             {(m.ordering || m.reusable || m.unsuitable) && (
-              <Button size="sm" variant="ghost" onClick={() => onStatus(m, "normal")}>恢复正常</Button>
+              <Button size="sm" variant="ghost" onClick={() => void afterSave((item) => onStatus(item, "normal"))}>恢复正常</Button>
             )}
             <Button size="sm" variant="ghost" onClick={() => onHistory(m)}>记录</Button>
           </div>
@@ -306,77 +331,381 @@ function Row({ m, area, onBuy, onHistory, onStatus, onPhoto, tail }: {
 interface MaterialLink {
   id: string; url: string; kind: "online" | "offline"; shop: string; spec: string; notes: string; archived: boolean;
 }
+interface MaterialPhotoItem {
+  id: string; url: string; thumb: string; link_id: string | null; role: "demo" | "instance"; name?: string;
+}
 
-function QuickFields({ material: m }: { material: Item }) {
-  const [link, setLink] = useState<{ value: string; original: string } | null>(null);
-  const [notes, setNotes] = useState<{ value: string; version: number } | null>(null);
+function OrderingDialog({ material, onClose }: { material: Item; onClose: () => void }) {
   const client = useQueryClient();
-  const confirm = useConfirm();
-  const url = m.link ?? "";
-  const note = m.notes ?? "";
-  const patchCache = (patch: Partial<Item>) => {
-    const apply = (list: Item[]) => list.map((item) => (item.id === m.id ? { ...item, ...patch } : item));
-    client.setQueriesData<PurchaseOverview>({ queryKey: ["purchasing", "overview"] }, (old) =>
-      old ? { ...old, items: apply(old.items), others: apply(old.others) } : old);
-  };
-  const save = useMutation({
-    mutationFn: async (field: "link" | "notes"): Promise<Partial<Item>> => {
-      const path = `/api/materials/${m.id}`;
-      if (field === "notes" && notes) {
-        const updated = await api.patch<{ notes?: string; version?: number }>(path, { notes: notes.value, expected_version: notes.version });
-        return { notes: updated.notes ?? notes.value, version: updated.version ?? (notes.version + 1) };
-      } else if (field === "link" && link) {
-        const detail = await api.get<{ id: string; archived: boolean; links: MaterialLink[] }>(path);
-        const active = detail.links.filter((v) => !v.archived && v.url);
-        const current = active[0];
-        if (detail.id !== m.id || detail.archived) {
-          throw new Error("物料状态已变化，请刷新后再试。");
-        }
-        const value = link.value.trim();
-        if (current) {
-          const { kind, shop, spec, notes: lnotes } = current;
-          await api.put(`${path}/links/${current.id}`, { kind, shop, spec, notes: lnotes, url: value || current.url, archived: !value });
-          return { link: value || active[1]?.url || null };
-        } else if (value) {
-          await api.post(`${path}/links`, { kind: "online", url: value });
-          return { link: value };
+  const filePicker = useRef<HTMLInputElement>(null);
+  const [choice, setChoice] = useState<string | null>(null);
+  const [screenshot, setScreenshot] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const detail = useQuery({
+    queryKey: ["material", material.id],
+    queryFn: () => api.get<MaterialSummary & { links: MaterialLink[]; photos: MaterialPhotoItem[] }>(`/api/materials/${material.id}`),
+    refetchOnMount: "always",
+  });
+  const links = detail.data?.links.filter((link) => !link.archived && link.url) ?? [];
+  const previous = detail.data?.ordering_link;
+  const selected = choice ?? (previous?.id && links.some((link) => link.id === previous.id)
+    ? previous.id : previous && !previous.id ? "" : links[0]?.id ?? "");
+  const selectedLink = links.find((link) => link.id === selected);
+
+  const demoPhotos = (detail.data?.photos ?? []).filter((ph) => ph.role === "demo");
+  const existingDemo = selected
+    ? (demoPhotos.find((ph) => ph.link_id === selected) ?? null)
+    : (demoPhotos.find((ph) => !ph.link_id) ?? demoPhotos[0] ?? null);
+
+  useEffect(() => {
+    if (!screenshot) {
+      setPreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(screenshot);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [screenshot]);
+
+  function acceptImage(file?: File | null) {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      toast.error("请粘贴或选择图片文件");
+      return;
+    }
+    setScreenshot(file);
+  }
+
+  async function readFromClipboard() {
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.read) {
+        toast.info("当前浏览器不支持按钮直读，请直接按 Ctrl+V / ⌘V 粘贴截图");
+        return;
+      }
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const imgType = item.types.find((t) => t.startsWith("image/"));
+        if (imgType) {
+          const blob = await item.getType(imgType);
+          const ext = imgType.split("/")[1]?.replace("jpeg", "jpg") || "png";
+          acceptImage(new File([blob], `商品截图.${ext}`, { type: imgType }));
+          return;
         }
       }
-      return {};
-    },
-    onSuccess: (patch, field) => {
-      patchCache(patch);
-      if (field === "link") setLink(null); else setNotes(null);
-      toast.success(field === "link" ? "购买链接已保存" : "物料备注已保存");
-    },
-    onError: (e) => { toast.error(errorMessage(e)); },
-  });
-  const saveLink = async () => {
-    if (!link?.value.trim() && link?.original) {
-      const result = await confirm({ title: "移除当前购买链接？", confirmText: "移除",
-        body: "只移除当前显示的这条链接。同一物料的其他购买链接会保留。", danger: true });
-      if (!result.ok) return;
+      toast.error("剪贴板里没有图片，请先截图或复制商品图");
+    } catch {
+      toast.info("请直接按 Ctrl+V / ⌘V 粘贴截图");
     }
-    save.mutate("link");
-  };
+  }
+
+  const save = useMutation({
+    mutationFn: async () => {
+      if (!screenshot && !existingDemo) {
+        throw new Error("请先粘贴或导入购买页面的商品截图");
+      }
+      let nextVersion = detail.data?.version;
+      if (screenshot) {
+        const form = new FormData();
+        form.append("file", screenshot, screenshot.name || "商品截图.png");
+        form.append("link_id", selected || "__none__");
+        const uploaded = await api.post<{ version?: number }>(`/api/materials/${material.id}/demo-photos/capture`, form);
+        if (typeof uploaded?.version === "number") nextVersion = uploaded.version;
+      }
+      return api.patch(`/api/materials/${material.id}`, {
+        expected_version: nextVersion,
+        ordering: true,
+        ordering_link_id: selected || null,
+        require_demo_photo: true,
+        reusable: false,
+        reusable_note: "",
+        unsuitable: false,
+        unsuitable_reason: "",
+      });
+    },
+    onSuccess: () => {
+      toast.success(screenshot ? "已标记采购中并保存商品截图" : "采购中及本次购买链接已保存");
+      void client.invalidateQueries({ queryKey: ["purchasing"] });
+      void client.invalidateQueries({ queryKey: ["materials"] });
+      void client.invalidateQueries({ queryKey: ["material", material.id] });
+      onClose();
+    },
+    onError: () => { void detail.refetch(); },
+  });
+
+  const hasValidPhoto = Boolean(screenshot || existingDemo);
+  const canSave = Boolean(detail.data && !detail.isFetching && !save.isPending && (!selected || selectedLink) && hasValidPhoto);
+
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const item = Array.from(e.clipboardData?.items ?? []).find((it) => it.type.startsWith("image/"));
+      const file = item?.getAsFile();
+      if (!file || save.isPending) return;
+      e.preventDefault();
+      acceptImage(file);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && canSave) {
+        e.preventDefault();
+        save.mutate();
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("paste", onPaste);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [canSave, save]);
+
+  return (
+    <Dialog open title={material.ordering ? "修改采购链接与商品图" : "标记采购中"}
+      description={`${material.name} · ${material.code}。请同时提供购买页面截图作为商品图，支持直接 Ctrl+V / ⌘V 粘贴或从文件导入。`}
+      onOpenChange={(open) => { if (!open && !save.isPending) onClose(); }} footer={<>
+        <Button variant="ghost" disabled={save.isPending} onClick={onClose}>取消</Button>
+        <Button variant="primary" disabled={!canSave} loading={save.isPending} onClick={() => save.mutate()}>
+          {screenshot ? "保存截图并标记采购中" : "确认保存"}
+        </Button>
+      </>}>
+      <div className="space-y-3">
+        <Field label="本次采购链接">
+          <Select aria-label="本次采购链接" value={selected} disabled={detail.isPending || save.isPending}
+            onChange={(e) => setChoice(e.target.value)}>
+            <option value="">无链接／线下采购</option>
+            {links.map((link) => <option key={link.id} value={link.id}>{[link.shop, link.spec, link.url].filter(Boolean).join(" · ")}</option>)}
+          </Select>
+        </Field>
+        {selectedLink && <p className="wrap-break-word text-[12px] text-ink-3">{selectedLink.url}</p>}
+
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="label">购买页面商品截图<span className="ml-0.5 text-rose-600">*</span></span>
+            <div className="flex items-center gap-1.5">
+              <Button type="button" size="sm" variant="ghost" icon={<ClipboardPaste className="size-3.5" />}
+                disabled={save.isPending} onClick={() => void readFromClipboard()}>粘贴剪贴板</Button>
+              <Button type="button" size="sm" variant="ghost" icon={<Upload className="size-3.5" />}
+                disabled={save.isPending} onClick={() => filePicker.current?.click()}>选择文件</Button>
+              {screenshot && (
+                <Button type="button" size="sm" variant="ghost" disabled={save.isPending}
+                  onClick={() => setScreenshot(null)}>清除重选</Button>
+              )}
+            </div>
+          </div>
+          <input ref={filePicker} type="file" accept="image/*" hidden
+            onChange={(e) => { acceptImage(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }} />
+
+          {previewUrl ? (
+            <div className="space-y-2 rounded-xl border border-emerald-300 bg-emerald-50/40 p-2.5">
+              <img src={previewUrl} alt="待保存商品截图" className="mx-auto max-h-56 rounded-lg border border-line bg-white object-contain" />
+              <p className="text-center text-[12px] text-emerald-800">
+                已就绪（{screenshot?.name || "剪贴板截图"}）· 可直接按 Ctrl+V / ⌘V 替换，或按 Ctrl+Enter 快捷保存
+              </p>
+            </div>
+          ) : existingDemo ? (
+            <div
+              onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(e) => { e.preventDefault(); setDragging(false); acceptImage(e.dataTransfer.files?.[0]); }}
+              className={cx(
+                "flex items-center gap-3 rounded-xl border-2 border-dashed p-3 transition-colors",
+                dragging ? "border-accent bg-accent/5" : "border-line bg-sunken/40",
+              )}>
+              <img src={existingDemo.thumb} alt="已有商品图" className="size-16 shrink-0 rounded-lg border border-line object-cover bg-white" />
+              <div className="min-w-0 flex-1 text-[12.5px]">
+                <div className="font-medium text-emerald-800">当前链接已有商品图，可直接保存</div>
+                <div className="mt-0.5 text-ink-3">如需替换，直接按 Ctrl+V / ⌘V 粘贴新截图、拖入图片或点上方「选择文件」。</div>
+              </div>
+            </div>
+          ) : (
+            <div
+              onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(e) => { e.preventDefault(); setDragging(false); acceptImage(e.dataTransfer.files?.[0]); }}
+              onClick={() => filePicker.current?.click()}
+              className={cx(
+                "flex min-h-36 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed p-5 text-center transition-colors",
+                dragging ? "border-accent bg-accent/5" : "border-amber-300 bg-amber-50/40 hover:border-accent/60",
+              )}>
+              <ClipboardPaste className="size-7 text-accent" />
+              <div className="text-[13.5px] font-medium text-ink">直接按 Ctrl+V / ⌘V 粘贴购买页面截图</div>
+              <div className="text-[12px] text-ink-3">也可以把截图拖到这里，或点击从本地文件导入（必填，将保存为物料商品图）</div>
+            </div>
+          )}
+        </div>
+
+        {!hasValidPhoto && !detail.isPending && (
+          <p className="text-[12px] text-amber-800">提示：必须先粘贴或导入购买页面截图，才能标记为采购中。</p>
+        )}
+        {detail.isError && <p role="alert" className="text-sm text-rose-700">{errorMessage(detail.error)}</p>}
+        {save.isError && <p role="alert" className="text-sm text-rose-700">{errorMessage(save.error)}</p>}
+      </div>
+    </Dialog>
+  );
+}
+
+type QuickField = "link" | "notes";
+type QuickDraft = Partial<Record<QuickField, string>>;
+type QuickFieldsHandle = { flush: () => Promise<Item | null> };
+type QuickFieldUpdate = { expected_version: number; purchase_link_url?: string; notes?: string };
+type QuickFieldDetail = MaterialSummary & { links: MaterialLink[]; notes: string };
+
+function QuickFields({ material: m, ref }: { material: Item; ref: Ref<QuickFieldsHandle> }) {
+  const [draft, setDraft] = useState<QuickDraft>({});
+  const [error, setError] = useState<string | null>(null);
+  const edits = useRef<QuickDraft>({});
+  const saved = useRef(m);
+  const inFlight = useRef<Promise<Item | null> | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const composing = useRef(false);
+  const failed = useRef(false);
+  const client = useQueryClient();
+  const confirm = useConfirm();
+  const path = `/api/materials/${m.id}`;
+  const save = useMutation({ mutationFn: (payload: QuickFieldUpdate) => api.patch<QuickFieldDetail>(path, payload) });
+
+  useEffect(() => {
+    if (!inFlight.current && !Object.keys(edits.current).length && m.version >= saved.current.version) saved.current = m;
+  }, [m]);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  function replaceDraft(next: QuickDraft) {
+    edits.current = next;
+    setDraft(next);
+  }
+
+  function discardSubmitted(submitted: QuickDraft) {
+    const next = { ...edits.current };
+    for (const field of ["link", "notes"] as const) {
+      if (submitted[field] !== undefined && submitted[field] === next[field]) delete next[field];
+    }
+    replaceDraft(next);
+  }
+
+  function receive(updated: QuickFieldDetail) {
+    const latest = updated.links.find((link) => !link.archived && link.url);
+    const patch = { link: latest?.url ?? null, link_spec: latest?.spec ?? "", notes: updated.notes, version: updated.version };
+    saved.current = { ...saved.current, ...patch };
+    const apply = (list: Item[]) => list.map((item) => item.id === m.id && item.version <= patch.version ? { ...item, ...patch } : item);
+    client.setQueriesData<PurchaseOverview>({ queryKey: ["purchasing", "overview"] }, (old) =>
+      old ? { ...old, items: apply(old.items), others: apply(old.others) } : old);
+    client.setQueryData<QuickFieldDetail>(["material", m.id], (old) => old && old.version > updated.version ? old : updated);
+    return saved.current;
+  }
+
+  async function flush(allowRemoval: boolean): Promise<Item | null> {
+    window.clearTimeout(timer.current);
+    if (composing.current || failed.current) return null;
+    if (inFlight.current) return (await inFlight.current) ? flush(allowRemoval) : null;
+
+    const original = saved.current;
+    const submitted = { ...edits.current };
+    const link = submitted.link?.trim();
+    const removing = link === "" && Boolean(original.link);
+    const payload: QuickFieldUpdate = { expected_version: original.version };
+    if (link !== undefined && link !== (original.link ?? "") && (!removing || allowRemoval)) payload.purchase_link_url = link;
+    else if (removing) delete submitted.link;
+    if (submitted.notes !== undefined && submitted.notes !== (original.notes ?? "")) payload.notes = submitted.notes;
+    if (payload.purchase_link_url === undefined && payload.notes === undefined) {
+      if (Object.keys(submitted).length) discardSubmitted(submitted);
+      return original;
+    }
+
+    inFlight.current = (async () => {
+      try {
+        if (removing && payload.purchase_link_url !== undefined) {
+          const result = await confirm({ title: "移除当前购买链接？", confirmText: "移除",
+            body: "同一物料的其他购买链接会保留。", danger: true });
+          if (!result.ok) {
+            delete payload.purchase_link_url;
+            discardSubmitted({ link: submitted.link });
+          }
+        }
+        if (payload.purchase_link_url === undefined && payload.notes === undefined) return saved.current;
+        const item = receive(await save.mutateAsync(payload));
+        discardSubmitted(submitted);
+        setError(null);
+        return item;
+      } catch (e) {
+        failed.current = true;
+        setError(errorMessage(e));
+        if (e instanceof ApiError && e.status === 409) {
+          try {
+            receive(await api.get<QuickFieldDetail>(path));
+          } catch {
+            void client.invalidateQueries({ queryKey: ["purchasing"] });
+          }
+        }
+        return null;
+      }
+    })().finally(() => { inFlight.current = null; });
+    return inFlight.current;
+  }
+
+  useImperativeHandle(ref, () => ({ flush: () => flush(true) }));
+
+  function change(field: QuickField, value: string, isComposing = false) {
+    if (!inFlight.current && !Object.keys(edits.current).length && m.version >= saved.current.version) saved.current = m;
+    replaceDraft({ ...edits.current, [field]: value });
+    failed.current = false;
+    setError(null);
+    window.clearTimeout(timer.current);
+    if (!composing.current && !isComposing) timer.current = window.setTimeout(() => void flush(false), 650);
+  }
+
+  function beginComposition() {
+    composing.current = true;
+    window.clearTimeout(timer.current);
+  }
+
+  function finishComposition(field: QuickField, value: string) {
+    composing.current = false;
+    change(field, value);
+  }
+
+  const pasteDemo = useMutation({
+    mutationFn: (file: File) => {
+      const form = new FormData();
+      form.append("file", file, file.name || "商品图.png");
+      if (m.ordering_link?.id) form.append("link_id", m.ordering_link.id);
+      return api.post(`/api/materials/${m.id}/demo-photos/capture`, form);
+    },
+    onSuccess: () => {
+      toast.success(`已粘贴商品图：${m.name}`);
+      void client.invalidateQueries({ queryKey: ["purchasing"] });
+      void client.invalidateQueries({ queryKey: ["material", m.id] });
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+
+  function handlePasteImage(e: ReactClipboardEvent) {
+    const item = Array.from(e.clipboardData?.items ?? []).find((it) => it.type.startsWith("image/"));
+    if (!item) return;
+    const file = item.getAsFile();
+    if (!file) return;
+    e.preventDefault();
+    pasteDemo.mutate(file);
+  }
+
   return (
     <div className="space-y-1">
-      <form className="flex items-center gap-1" onSubmit={(e) => { e.preventDefault(); if (!save.isPending && link && link.value.trim() !== link.original) void saveLink(); }}>
-        <Input aria-label={`购买链接：${m.name}`} type="text" value={link?.value ?? url} maxLength={4000}
-          className="h-7 min-w-0 !text-[12.5px]" placeholder="粘贴购买链接" disabled={save.isPending}
-          onChange={(e) => setLink({ value: e.target.value, original: link?.original ?? url })}
-          onKeyDown={(e) => { if (e.key === "Escape") setLink(null); }} />
-        <Button type="submit" size="sm" aria-label={`保存购买链接：${m.name}`} loading={save.isPending && save.variables === "link"}
-          disabled={save.isPending || !link || link.value.trim() === link.original}>保存</Button>
-      </form>
-      <form className="flex items-center gap-1" onSubmit={(e) => { e.preventDefault(); if (!save.isPending && notes && notes.value !== note) save.mutate("notes"); }}>
-        <Textarea aria-label={`物料备注：${m.name}`} rows={1} value={notes?.value ?? note} maxLength={20000}
-          className="min-h-7 min-w-0 resize-none !py-1 !text-[12.5px]" placeholder="填写物料备注" disabled={save.isPending}
-          onChange={(e) => setNotes({ value: e.target.value, version: notes?.version ?? m.version })}
-          onKeyDown={(e) => { if (e.key === "Escape") setNotes(null); }} />
-        <Button type="submit" size="sm" aria-label={`保存物料备注：${m.name}`} loading={save.isPending && save.variables === "notes"}
-          disabled={save.isPending || !notes || notes.value === note}>保存</Button>
-      </form>
+      <Input aria-label={`购买链接：${m.name}`} type="text" value={draft.link ?? m.link ?? ""} maxLength={4000}
+        className="h-7 min-w-0 !text-[12.5px]" placeholder="粘贴购买链接（也支持 Ctrl+V 直接贴商品图）"
+        onPaste={handlePasteImage}
+        onChange={(e) => change("link", e.target.value, (e.nativeEvent as InputEvent).isComposing)}
+        onCompositionStart={beginComposition} onCompositionEnd={(e) => finishComposition("link", e.currentTarget.value)}
+        onBlur={() => void flush(true)}
+        onKeyDown={(e) => { if (e.key === "Escape" && !composing.current) discardSubmitted({ link: edits.current.link }); }} />
+      <Textarea aria-label={`物料备注：${m.name}`} rows={1} value={draft.notes ?? m.notes ?? ""} maxLength={20000}
+        className="min-h-7 min-w-0 resize-none !py-1 !text-[12.5px]" placeholder="填写物料备注"
+        onChange={(e) => change("notes", e.target.value, (e.nativeEvent as InputEvent).isComposing)}
+        onCompositionStart={beginComposition} onCompositionEnd={(e) => finishComposition("notes", e.currentTarget.value)}
+        onBlur={() => void flush(true)}
+        onKeyDown={(e) => { if (e.key === "Escape" && !composing.current) discardSubmitted({ notes: edits.current.notes }); }} />
+      {error ? <p role="alert" className="text-[11px] text-rose-700">自动保存失败。{error}
+        <button type="button" className="ml-1 underline" onClick={() => { failed.current = false; void flush(true); }}>重试</button>
+      </p> : (save.isPending || (save.isSuccess && !Object.keys(draft).length)) &&
+        <p role="status" className="text-[11px] text-ink-3">{save.isPending ? "正在保存…" : "已自动保存"}</p>}
     </div>
   );
 }
@@ -438,6 +767,7 @@ function Records() {
           <span className="w-28 truncate text-[12px] text-ink-3">{p.area?.name ?? "未指定区"}</span>
           <div className="flex w-24 justify-end gap-1">{p.photos.slice(0, 3).map((ph) => <img key={ph.id} src={ph.thumb} alt="" className="size-7 rounded object-cover ring-1 ring-line" />)}</div>
           {p.source === "workbook" && <Badge>采购表</Badge>}
+          {p.source === "photo" && <Badge tone="emerald">照片确认</Badge>}
           {p.voided && <Badge tone="rose">已作废</Badge>}
           <PurchaseRecordActions p={p} title={`${p.material_code} · ${p.material_name}`} />
         </div>
@@ -549,6 +879,226 @@ function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o:
           </div>
         </div>
       )}
+    </Dialog>
+  );
+}
+
+
+function PasteDemoDialog({ material, onClose, onSaved }: { material: Item; onClose: () => void; onSaved: () => void }) {
+  const picker = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const upload = useMutation({
+    mutationFn: (file: File) => {
+      const form = new FormData();
+      form.append("file", file, file.name || "商品图.png");
+      if (material.ordering_link?.id) form.append("link_id", material.ordering_link.id);
+      return api.post(`/api/materials/${material.id}/demo-photos/capture`, form);
+    },
+    onSuccess: () => {
+      toast.success(`已保存商品图（示范照片）：${material.name}`);
+      onSaved();
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const item = Array.from(e.clipboardData?.items ?? []).find((it) => it.type.startsWith("image/"));
+      const file = item?.getAsFile();
+      if (!file || upload.isPending) return;
+      e.preventDefault();
+      upload.mutate(file);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [upload]);
+
+  const submitFile = (file?: File | null) => {
+    if (!file || !file.type.startsWith("image/") || upload.isPending) return;
+    upload.mutate(file);
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !upload.isPending) onClose(); }}
+      title="粘贴商品图（示范照片）"
+      description={`${material.name} · ${material.code}。在淘宝/天猫/1688 商品页右键「复制图片」或截图后，直接按 Ctrl+V / ⌘V。`}
+      footer={<Button variant="ghost" disabled={upload.isPending} onClick={onClose}>关闭</Button>}>
+      <input ref={picker} type="file" accept="image/*" hidden onChange={(e) => { submitFile(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }} />
+      <div
+        onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => { e.preventDefault(); setDragging(false); submitFile(e.dataTransfer.files?.[0]); }}
+        onClick={() => picker.current?.click()}
+        className={cx(
+          "flex min-h-40 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed p-6 text-center transition-colors",
+          dragging ? "border-accent bg-accent/5" : "border-line bg-sunken/40 hover:border-accent/60",
+        )}>
+        <ClipboardPaste className="size-8 text-accent" />
+        <div className="text-[14px] font-medium text-ink">
+          {upload.isPending ? "正在保存商品图…" : "直接按 Ctrl+V / ⌘V 粘贴图片"}
+        </div>
+        <div className="text-[12px] text-ink-3">
+          也可以把网页图片拖到这里，或点击选择本地截图文件（自动存为示范照片并绑定当前采购链接）
+        </div>
+      </div>
+      {upload.isError && <p role="alert" className="mt-2 text-sm text-rose-700">{errorMessage(upload.error)}</p>}
+    </Dialog>
+  );
+}
+
+
+interface StationStatus {
+  pending_count: number;
+  login: {
+    status: string;
+    site: string;
+    message: string;
+    has_qr: boolean;
+    updated_at: number;
+    available: boolean;
+    saved: { logged_in: boolean; sites: Record<string, string> };
+  };
+  sweep: {
+    running: boolean;
+    scope: string;
+    total: number;
+    done: number;
+    succeeded: number;
+    failed: number;
+    current: { code: string; name: string; url: string } | null;
+    needs_login: boolean;
+    blocked_reason: string;
+    logs: string[];
+  };
+}
+
+function StationPhotoSyncDialog({ area, onClose }: { area: string; onClose: () => void }) {
+  const [scopeAll, setScopeAll] = useState(false);
+  const scope = scopeAll ? "all" : "ordering";
+  const statusQuery = useQuery({
+    queryKey: ["demo-photos", "station", "status", scope],
+    queryFn: () => api.get<StationStatus>("/api/demo-photos/station/status", { scope }),
+    refetchInterval: 1500,
+  });
+
+  const startLogin = useMutation({
+    mutationFn: (site: "taobao" | "1688") => api.post("/api/demo-photos/station/login/start", { site, auto_sweep: true }),
+    onSuccess: () => void statusQuery.refetch(),
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const stopLogin = useMutation({
+    mutationFn: () => api.post("/api/demo-photos/station/login/stop", {}),
+    onSuccess: () => void statusQuery.refetch(),
+  });
+  const startSweep = useMutation({
+    mutationFn: () => api.post("/api/demo-photos/station/sweep/start", { scope, area_id: area || null }),
+    onSuccess: () => void statusQuery.refetch(),
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const stopSweep = useMutation({
+    mutationFn: () => api.post("/api/demo-photos/station/sweep/stop", {}),
+    onSuccess: () => void statusQuery.refetch(),
+  });
+
+  const st = statusQuery.data;
+  const login = st?.login;
+  const sweep = st?.sweep;
+  const waitingScan = login?.status === "waiting_scan" || login?.status === "starting";
+  const pct = sweep && sweep.total > 0 ? Math.min(100, Math.round((sweep.done / sweep.total) * 100)) : 0;
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}
+      title="station0 自动抓商品图"
+      description="全程在 station0 服务器本机 Chrome 上执行，扫码登录一次后自动保存登录态，后续新增采购链接也会在后台自动抓图。"
+      footer={<Button variant="ghost" onClick={onClose}>关闭</Button>}>
+      <div className="space-y-4">
+        <div className="rounded-xl border border-line bg-sunken/40 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-[13.5px] font-semibold text-ink">
+                {scopeAll ? "全部缺商品图链接" : "当前「采购中」缺商品图链接"}：{st ? `${st.pending_count} 条` : "查询中…"}
+              </div>
+              <div className="mt-0.5 text-[12px] text-ink-3">
+                station0 登录态：
+                {login?.saved?.sites?.taobao ? " 淘宝/天猫已登录" : " 淘宝/天猫未登录"}
+                {" · "}
+                {login?.saved?.sites?.["1688"] ? "1688 已登录" : "1688 未登录"}
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {!sweep?.running ? (
+                <Button variant="primary" size="sm" loading={startSweep.isPending} disabled={waitingScan}
+                  onClick={() => startSweep.mutate()}>
+                  立即在 station0 抓取
+                </Button>
+              ) : (
+                <Button variant="danger" size="sm" loading={stopSweep.isPending} onClick={() => stopSweep.mutate()}>
+                  停止抓取
+                </Button>
+              )}
+            </div>
+          </div>
+          <label className="mt-2.5 flex items-center gap-2 text-[12px] text-ink-2">
+            <Checkbox checked={scopeAll} onChange={setScopeAll} />
+            <span>包含全部缺图物料（默认只抓「采购中」）</span>
+          </label>
+        </div>
+
+        <div className="rounded-xl border border-line bg-surface p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[13px] font-semibold">步骤 1：在 station0 扫码登录（首次或过期时）</div>
+            <div className="flex gap-1.5">
+              <Button size="sm" disabled={sweep?.running || waitingScan} loading={startLogin.isPending && startLogin.variables === "taobao"}
+                onClick={() => startLogin.mutate("taobao")}>扫码登录淘宝/天猫</Button>
+              <Button size="sm" disabled={sweep?.running || waitingScan} loading={startLogin.isPending && startLogin.variables === "1688"}
+                onClick={() => startLogin.mutate("1688")}>扫码登录 1688</Button>
+              {waitingScan && <Button size="sm" variant="ghost" onClick={() => stopLogin.mutate()}>取消</Button>}
+            </div>
+          </div>
+          {login?.message && (
+            <p className={cx("text-[12.5px]", login.status === "logged_in" ? "text-emerald-700 font-medium"
+              : login.status === "error" || login.status === "expired" ? "text-rose-700" : "text-ink-2")}>
+              {login.message}
+            </p>
+          )}
+          {waitingScan && login?.has_qr && (
+            <div className="flex flex-col items-center gap-2 rounded-xl border border-line bg-white p-3">
+              <img src={`/api/demo-photos/station/login/qr.png?t=${Math.floor((login.updated_at || 0) * 10)}`}
+                alt="station0 扫码登录二维码" className="max-h-72 rounded-lg border border-line object-contain" />
+              <span className="text-[12px] text-ink-3">用手机淘宝 / 1688 App 扫码并确认，成功后将自动开始抓取商品图</span>
+            </div>
+          )}
+        </div>
+
+        {(sweep && (sweep.running || sweep.total > 0 || sweep.blocked_reason || sweep.logs.length > 0)) && (
+          <div className="rounded-xl border border-line bg-surface p-3 space-y-2">
+            <div className="flex items-center justify-between text-[12.5px]">
+              <span className="font-semibold">station0 抓取进度</span>
+              <span className="text-ink-2">
+                {sweep.done} / {sweep.total}（成功 {sweep.succeeded} · 失败 {sweep.failed}）
+              </span>
+            </div>
+            {sweep.total > 0 && (
+              <div className="h-2 w-full overflow-hidden rounded-full bg-sunken">
+                <div className="h-full bg-accent transition-all" style={{ width: `${pct}%` }} />
+              </div>
+            )}
+            {sweep.current && (
+              <p className="truncate text-[12px] text-ink-3">正在抓取：{sweep.current.code} {sweep.current.name}</p>
+            )}
+            {sweep.blocked_reason && (
+              <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[12.5px] text-amber-900">
+                {sweep.blocked_reason}
+              </div>
+            )}
+            {sweep.logs.length > 0 && (
+              <div className="max-h-40 space-y-0.5 overflow-y-auto border-t border-line pt-2 font-mono text-[11.5px] text-ink-2">
+                {sweep.logs.map((line, i) => <div key={i}>{line}</div>)}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </Dialog>
   );
 }

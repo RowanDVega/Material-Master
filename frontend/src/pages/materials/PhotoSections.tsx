@@ -46,8 +46,8 @@ export function PhotoSections({ materialId, photos, hasLinks }: { materialId: st
     const data = new FormData();
     Array.from(files).forEach((f) => data.append("files", f));
     const id = toast.loading("正在上传照片…");
-    api.post(`/api/materials/${materialId}/photos?role=${role}`, data)
-      .then(() => { toast.success(`${LABEL[role]}已上传`, { id }); void done(); })
+    api.post<{ order_completed?: boolean }>(`/api/materials/${materialId}/photos?role=${role}`, data)
+      .then((result) => { toast.success(result.order_completed ? "照片已上传，已登记采购" : `${LABEL[role]}已上传`, { id }); void done(); })
       .catch((e) => toast.error(errorMessage(e), { id }));
   };
 

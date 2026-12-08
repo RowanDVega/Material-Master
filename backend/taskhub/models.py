@@ -114,6 +114,7 @@ class Material(Base):
     reusable: Mapped[bool] = mapped_column(Boolean, default=False)
     reusable_note: Mapped[str] = mapped_column(Text, default="")
     ordering: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    ordering_link: Mapped[dict | None] = mapped_column(JSONB)
     # The area this material is bought for (coverage.owners). Set once and kept, even when another
     # area later needs more; only reassigned when the owner area no longer uses it at all.
     purchase_area_id: Mapped[UUID | None] = mapped_column(ForeignKey("areas.id"))
@@ -157,6 +158,7 @@ class MaterialLink(Base):
     spec: Mapped[str] = mapped_column(Text, default="")
     notes: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(Timestamp, default=utcnow)
+    updated_at: Mapped[datetime | None] = mapped_column(Timestamp)
     archived_at: Mapped[datetime | None] = mapped_column(Timestamp)
 
 
@@ -303,7 +305,7 @@ class Purchase(Base):
     __tablename__ = "purchases"
     __table_args__ = (
         CheckConstraint("quantity > 0", name="purchase_quantity_positive"),
-        CheckConstraint("source IN ('manual','workbook','legacy')", name="purchase_source_known"),
+        CheckConstraint("source IN ('manual','workbook','legacy','photo')", name="purchase_source_known"),
     )
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     material_id: Mapped[UUID] = mapped_column(ForeignKey("materials.id"), index=True)
@@ -343,6 +345,25 @@ class StoredFile(Base):
     has_thumb: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(Timestamp, default=utcnow)
     deleted_at: Mapped[datetime | None] = mapped_column(Timestamp)
+
+
+class PhotoArchiveMatch(Base):
+    __tablename__ = "photo_archive_matches"
+    __table_args__ = (
+        CheckConstraint("status IN ('queued','matching','matched','review','failed','archived')", name="photo_archive_status_known"),
+        Index("ix_photo_archive_queue", "status", "created_at"),
+        Index("ix_photo_archive_area", "area_id", "created_at"),
+    )
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    area_id: Mapped[UUID] = mapped_column(ForeignKey("areas.id"))
+    file_id: Mapped[UUID] = mapped_column(ForeignKey("files.id"), unique=True)
+    status: Mapped[str] = mapped_column(String(12), default="queued", server_default="queued")
+    candidates: Mapped[list] = mapped_column(JSONB, default=list)
+    material_id: Mapped[UUID | None] = mapped_column(ForeignKey("materials.id"))
+    demo_file_id: Mapped[UUID | None] = mapped_column(ForeignKey("files.id"))
+    message: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(Timestamp, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(Timestamp, default=utcnow, onupdate=utcnow)
 
 
 class AuditLog(Base):

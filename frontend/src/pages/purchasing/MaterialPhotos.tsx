@@ -6,10 +6,11 @@ import { toast } from "sonner";
 import { api, ApiError, errorMessage } from "@/lib/api";
 import { useDebounced } from "@/lib/hooks";
 import type { MaterialSummary, Page, Ref } from "@/lib/types";
-import { Badge, Button, Card, Empty, Field, Input, Select, Skeleton } from "@/ui/core";
+import { Badge, Button, Card, cx, Empty, Field, Input, Select, Skeleton } from "@/ui/core";
 import { Dialog } from "@/ui/overlay";
 import { PurchaseBadge } from "@/ui/status";
 import { CopyPhotoDialog } from "./CopyPhoto";
+import { PhotoArchivePanel, type ArchiveComparison } from "./PhotoArchive";
 
 const PAGE_SIZE = 40;
 const MAX_PHOTO_BYTES = 20 * 1024 * 1024;
@@ -42,6 +43,7 @@ export function MaterialPhotosPage() {
   const page = Math.max(1, Number.parseInt(params.get("page") ?? "", 10) || 1);
   const filter = params.get("links");
   const links = filter === "yes" || filter === "no" ? filter : "";
+  const purchase = params.get("purchase") === "ordering" ? "ordering" : "";
   const detailState = { materialPhotosBack: location.pathname + location.search };
   const [registering, setRegistering] = useState(false);
   const [editing, setEditing] = useState<MaterialSummary | null>(null);
@@ -57,11 +59,14 @@ export function MaterialPhotosPage() {
 
   const areas = useQuery({ queryKey: ["purchasing", "areas"], queryFn: () => api.get<Ref[]>("/api/purchasing/areas") });
   const activeArea = areas.data?.find((item) => item.id === area);
+  const canArchive = Boolean(activeArea && purchase === "ordering");
+  const archiveOpen = canArchive && params.get("archive") === "1";
   const list = useQuery({
-    queryKey: ["materials", "photo-registrations", area, page, query, links],
+    queryKey: ["materials", "photo-registrations", area, page, query, links, purchase],
     queryFn: () => api.get<Page<MaterialSummary>>(REGISTRATIONS, {
       area_id: area && !other ? area : undefined, include_all: !area || undefined,
       page, page_size: PAGE_SIZE, q: query, has_link: links ? links === "yes" : undefined,
+      purchase: purchase || undefined,
     }),
   });
   const rows = list.data?.items ?? [];
@@ -71,18 +76,21 @@ export function MaterialPhotosPage() {
       const form = new FormData();
       form.append("file", file);
       form.append("overwrite_material_id", material.id);
-      form.append("require_purchase_link", "true");
       form.append("mode", mode);
-      if (link?.trim()) form.append("link", link.trim());
+      if (link?.trim()) {
+        form.append("link", link.trim());
+        form.append("require_purchase_link", "true");
+      }
       if (linkId) form.append("link_id", linkId);
       if (storageBox) appendStorageChoice(form, storageBox);
       if (requiresPose !== undefined) form.append("requires_pose", String(requiresPose));
-      return api.post<MaterialSummary>(REGISTRATIONS, form);
+      return api.post<MaterialSummary & { order_completed?: boolean }>(REGISTRATIONS, form);
     },
-    onSuccess: (_, { material, mode }) => {
+    onSuccess: (result, { material, mode }) => {
       setDraft(null);
       toast.success(
-        mode === "supplement" ? `已补充照片：${material.name}`
+        result.order_completed ? `照片已上传，已登记采购：${material.name}`
+          : mode === "supplement" ? `已补充照片：${material.name}`
           : mode === "overwrite" ? `已覆盖：${material.name}`
           : `已追加一组：${material.name}`
       );
@@ -112,7 +120,7 @@ export function MaterialPhotosPage() {
   function selectArea(areaId: string) {
     if (searchInput.current) searchInput.current.value = "";
     setDraftSearch("");
-    updateFilters({ area: areaId, q: "", page: "" });
+    updateFilters({ area: areaId, q: "", page: "", archive: "" });
   }
 
   function selectPhoto(event: ChangeEvent<HTMLInputElement>, target: { material: MaterialSummary; intent: PhotoIntent } | null) {
@@ -120,6 +128,13 @@ export function MaterialPhotosPage() {
     if (!file || !target) return;
     upload.reset();
     setDraft({ material: target.material, intent: target.intent, file });
+  }
+
+  function renderCard(m: MaterialSummary, archive?: ArchiveComparison) {
+    return <MaterialPhotoCard key={archive?.id ?? m.id} material={m} detailState={detailState} archive={archive}
+      onEdit={() => setEditing(m)} onBox={() => m.has_children ? setGroupBoxes(m) : setEditing(m)}
+      onSplit={() => setSplitting(m)} onCopy={() => setCopyFor(m)}
+      onPhoto={(intent) => { pickedFor.current = { material: m, intent }; picker.current?.click(); }} />;
   }
 
   return (
@@ -132,20 +147,25 @@ export function MaterialPhotosPage() {
             <p className="mt-1 text-[13px] text-ink-3">到货拍照后确认上传，照片存为「实例照片」。</p>
           </div>
         </div>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-          <Select aria-label="场景区" value={area} className="min-h-11 !text-base"
+        <div className="grid min-w-0 grid-cols-3 gap-2 sm:grid-cols-5">
+          <Select aria-label="场景区" value={area} className="min-h-11 min-w-0 truncate !text-base"
             onChange={(e) => selectArea(e.target.value)}>
-            <option value="">全部场景区</option>
+            <option value="">全场景</option>
             {areas.data?.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
             <option value={OTHER}>其他</option>
           </Select>
-          <Select aria-label="购买链接筛选" value={links} className="min-h-11 !text-base"
+          <Select aria-label="购买链接筛选" value={links} className="min-h-11 min-w-0 truncate !text-base"
             onChange={(e) => updateFilters({ links: e.target.value, page: "" })}>
-            <option value="">全部物料</option>
+            <option value="">不限链接</option>
             <option value="yes">有链接</option>
             <option value="no">无链接</option>
           </Select>
-          <div className="relative col-span-2 sm:col-span-1">
+          <Select aria-label="采购状态筛选" value={purchase} className="min-h-11 min-w-0 truncate !text-base"
+            onChange={(e) => updateFilters({ purchase: e.target.value, page: "", archive: "" })}>
+            <option value="">全部状态</option>
+            <option value="ordering">采购中</option>
+          </Select>
+          <div className="relative col-span-3 sm:col-span-2">
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
             <Input ref={searchInput} type="search" aria-label="搜索物料" defaultValue={initialSearch.current}
               className="min-h-11 !pl-9 !text-base" placeholder="物料名称、编号或规格"
@@ -164,9 +184,15 @@ export function MaterialPhotosPage() {
       <input ref={picker} type="file" accept="image/*" capture="environment" hidden
         onChange={(e) => selectPhoto(e, pickedFor.current)} />
       <div className="space-y-2.5 pt-4">
+        {archiveOpen && activeArea ? <PhotoArchivePanel area={activeArea.id} name={activeArea.name} backState={detailState}
+          onBack={() => updateFilters({ archive: "" })} renderMaterial={renderCard} /> : <>
         <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
           <h2 className="min-w-0 font-semibold">{activeArea?.name ?? "登记新物料"}</h2>
-          <Button variant="primary" className="min-h-11" icon={<Plus className="size-4" />} onClick={() => setRegistering(true)}>新增物料</Button>
+          <div className="flex flex-wrap gap-2">
+            {canArchive && <Button className="min-h-11" icon={<Camera className="size-4" />}
+              onClick={() => updateFilters({ archive: "1" })}>自动归档</Button>}
+            <Button variant="primary" className="min-h-11" icon={<Plus className="size-4" />} onClick={() => setRegistering(true)}>新增物料</Button>
+          </div>
         </Card>
         {areas.isError && <p role="alert" className="text-sm text-rose-700">场景区加载失败，仍可搜索全部物料。<button type="button" className="ml-2 underline" onClick={() => void areas.refetch()}>重试</button></p>}
         {list.isPending && Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-[74px]" />)}
@@ -176,59 +202,13 @@ export function MaterialPhotosPage() {
         )}
         {list.isSuccess && <p role="status" className="text-[12px] text-ink-3">共 {total} 项物料</p>}
         {list.isSuccess && !rows.length && <Empty title={other && !query ? "还没有登记的物料" : "没有找到物料"} />}
-        {rows.map((m) => (
-          <Card key={m.id} className="flex flex-wrap items-center gap-2.5 px-3 py-2.5 sm:flex-nowrap sm:gap-3.5 sm:px-4">
-            <Link to={`/materials/${m.id}`} state={detailState} aria-label={`查看物料详情：${m.name}`} className="shrink-0">
-              {m.photo ? <img src={m.photo} alt="" loading="lazy" className="size-11 rounded-lg object-cover ring-1 ring-line" /> :
-                <span className="grid size-11 place-items-center rounded-lg bg-sunken text-ink-3"><Package className="size-5" /></span>}
-            </Link>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <h2 className="text-[15px] leading-snug font-semibold wrap-break-word"><Link to={`/materials/${m.id}`} state={detailState} className="hover:underline">{m.name}</Link></h2>
-                <Button type="button" variant="ghost" aria-label={`编辑物料：${m.name}`} title="编辑名称、归属场景区和存放箱号"
-                  className="!size-9 !p-0" icon={<Pencil className="size-4" />} onClick={() => setEditing(m)} />
-                {m.link && !m.has_instance_photo && <Badge tone="amber">有链接·缺实例照片</Badge>}
-                {m.link && m.has_instance_photo && <Badge tone="emerald">有图有链接</Badge>}
-              </div>
-              <p className="mt-0.5 text-[12px] text-ink-3 wrap-break-word"><span className="font-mono">{m.code}</span>{m.spec && ` · ${m.spec}`}</p>
-              <div className="flex flex-wrap items-center gap-x-3">
-                <button type="button" className="min-h-9 text-[13px] font-medium text-accent hover:underline"
-                  aria-label={`登记箱号：${m.name}`} onClick={() => m.has_children ? setGroupBoxes(m) : setEditing(m)}>
-                  {m.has_children ? "为子条目分箱" : storageLabel(m) || "登记箱号"}
-                </button>
-                {!m.has_children && !m.parent_material_id && <button type="button"
-                  className="min-h-9 text-[13px] font-medium text-ink-3 hover:text-ink hover:underline"
-                  aria-label={`拆分组合物料：${m.name}`} onClick={() => setSplitting(m)}>拆分组合</button>}
-              </div>
-            </div>
-            <div className="flex w-full shrink-0 items-center justify-end gap-1.5 sm:w-auto">
-              <Button type="button" aria-label={`补充照片：${m.name}`}
-                variant={m.link && !m.has_instance_photo ? "primary" : "secondary"}
-                className="min-h-10 flex-1 !px-2.5 sm:min-h-11 sm:flex-none sm:!px-3"
-                icon={<Camera className="size-4" />}
-                onClick={() => { pickedFor.current = { material: m, intent: "supplement" }; picker.current?.click(); }}>
-                补充照片
-              </Button>
-              <Button type="button" aria-label={`追加或覆盖：${m.name}`}
-                className="min-h-10 flex-1 !px-2.5 sm:min-h-11 sm:flex-none sm:!px-3"
-                icon={<Plus className="size-4 text-accent" />}
-                onClick={() => { pickedFor.current = { material: m, intent: "pair" }; picker.current?.click(); }}>
-                追加/覆盖
-              </Button>
-              {m.photo && <Button type="button" aria-label={`复制已有照片：${m.name}`}
-                className="min-h-10 flex-1 !px-2.5 sm:min-h-11 sm:flex-none sm:!px-3"
-                icon={<Copy className="size-4 text-accent" />}
-                onClick={() => setCopyFor(m)}>
-                复制照片
-              </Button>}
-            </div>
-          </Card>
-        ))}
+        {rows.map((m) => renderCard(m))}
         {list.isSuccess && (page > 1 || page * PAGE_SIZE < total) &&
           <div className="flex justify-center gap-2">
             <Button className="min-h-11" disabled={page === 1} onClick={() => updateFilters({ page: String(page - 1) })}>上一页</Button>
             <Button className="min-h-11" disabled={page * PAGE_SIZE >= total} onClick={() => updateFilters({ page: String(page + 1) })}>下一页</Button>
           </div>}
+        </>}
       </div>
 
       {registering && <RegistrationDialog areas={areas.data} initialArea={activeArea?.id}
@@ -246,13 +226,95 @@ export function MaterialPhotosPage() {
       {copyFor && <CopyPhotoDialog material={copyFor} onClose={() => setCopyFor(null)}
         onPick={(file) => { upload.reset(); setDraft({ material: copyFor, intent: "supplement", file }); setCopyFor(null); }} />}
       {draft && (
-        <PhotoConfirmation draft={draft} purchaseLinkOnly pending={upload.isPending} pendingMode={upload.variables?.mode}
+        <PhotoConfirmation draft={draft} mobileIntake pending={upload.isPending} pendingMode={upload.variables?.mode}
           error={upload.isError ? errorMessage(upload.error) : undefined}
           onCancel={() => { if (!upload.isPending) { upload.reset(); setDraft(null); } }}
           onRetake={(e) => selectPhoto(e, { material: draft.material, intent: draft.intent })}
           onConfirm={(opts) => upload.mutate({ ...draft, ...opts })} />
       )}
     </main>
+  );
+}
+
+function MaterialPhotoCard({ material: m, detailState, archive, onEdit, onBox, onSplit, onCopy, onPhoto }: {
+  material: MaterialSummary; detailState: { materialPhotosBack: string }; archive?: ArchiveComparison;
+  onEdit: () => void; onBox: () => void; onSplit: () => void; onCopy: () => void; onPhoto: (intent: PhotoIntent) => void;
+}) {
+  return (
+    <Card className={cx("flex flex-wrap items-center gap-2.5 px-3 py-2.5 sm:gap-3.5 sm:px-4",
+      !archive && !m.child_photos?.length && "sm:flex-nowrap")}>
+      {archive ? (
+        <a href={archive.captured.url} target="_blank" rel="noreferrer" className="shrink-0 text-center">
+          <img src={archive.captured.thumb} alt="手机实拍" className="size-16 rounded-lg object-contain ring-1 ring-line" />
+          <span className="mt-1 block text-[11px] text-ink-3">手机实拍</span>
+        </a>
+      ) : m.child_photos?.length ? (
+        <Link to={`/materials/${m.id}`} state={detailState} aria-label={`查看物料详情：${m.name}（${m.child_photos.length} 个子物料）`}
+          className="order-last flex w-full flex-wrap gap-1.5">
+          {m.child_photos.map((child) => (
+            <span key={child.id} title={child.name} className="grid size-16 place-items-center overflow-hidden rounded-lg bg-sunken text-ink-3 ring-1 ring-line sm:size-[4.5rem]">
+              {child.thumb ? <img src={child.thumb} alt={child.name} loading="lazy" className="size-full object-contain" /> :
+                <Package className="size-5" aria-label={child.name} />}
+            </span>
+          ))}
+        </Link>
+      ) : (
+        <Link to={`/materials/${m.id}`} state={detailState} aria-label={`查看物料详情：${m.name}`} className="shrink-0">
+          {m.photo ? <img src={m.photo} alt="" loading="lazy" className="size-11 rounded-lg object-cover ring-1 ring-line" /> :
+            <span className="grid size-11 place-items-center rounded-lg bg-sunken text-ink-3"><Package className="size-5" /></span>}
+        </Link>
+      )}
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <h2 className="text-[15px] leading-snug font-semibold wrap-break-word"><Link to={`/materials/${m.id}`} state={detailState} className="hover:underline">{m.name}</Link></h2>
+          <Button type="button" variant="ghost" aria-label={`编辑物料：${m.name}`} title="编辑名称、归属场景区和存放箱号"
+            className="!size-9 !p-0" icon={<Pencil className="size-4" />} onClick={onEdit} />
+          {m.purchase?.status === "ordering" && <PurchaseBadge status="ordering" />}
+          {archive?.archived && <Badge tone="emerald">已归档</Badge>}
+          {m.link && !m.has_instance_photo && <Badge tone="amber">有链接·缺实例照片</Badge>}
+          {m.link && m.has_instance_photo && <Badge tone="emerald">有图有链接</Badge>}
+        </div>
+        <p className="mt-0.5 text-[12px] text-ink-3 wrap-break-word"><span className="font-mono">{m.code}</span>{m.spec && ` · ${m.spec}`}</p>
+        <div className="flex flex-wrap items-center gap-x-3">
+          <button type="button" className="min-h-9 text-[13px] font-medium text-accent hover:underline"
+            aria-label={`登记箱号：${m.name}`} onClick={onBox}>
+            {m.has_children ? "为子条目分箱" : storageLabel(m) || "登记箱号"}
+          </button>
+          {!m.parent_material_id && <button type="button"
+            className="min-h-9 text-[13px] font-medium text-ink-3 hover:text-ink hover:underline"
+            aria-label={`${m.has_children ? "追加子物料" : "拆分组合物料"}：${m.name}`}
+            onClick={onSplit}>{m.has_children ? "追加子物料" : "拆分组合"}</button>}
+        </div>
+      </div>
+      {archive?.product && <a href={archive.product.url} target="_blank" rel="noreferrer" className="shrink-0 text-center">
+        <img src={archive.product.thumb} alt="商品图" className="size-16 rounded-lg object-contain ring-1 ring-line" />
+        <span className="mt-1 block text-[11px] text-ink-3">商品图</span>
+      </a>}
+      <div className={cx("flex w-full shrink-0 items-center justify-end gap-1.5",
+        archive ? "flex-wrap" : "sm:w-auto")}>
+        {archive && !archive.archived && archive.product && <Button variant="primary" className="min-h-10 flex-1 !px-2.5 sm:flex-none"
+          loading={archive.saving} onClick={archive.confirm}>一键归档</Button>}
+        <Button type="button" aria-label={`补充照片：${m.name}`}
+          variant={m.link && !m.has_instance_photo ? "primary" : "secondary"}
+          className="min-h-10 flex-1 !px-2.5 sm:min-h-11 sm:flex-none sm:!px-3"
+          icon={<Camera className="size-4" />}
+          onClick={() => onPhoto("supplement")}>
+          补充照片
+        </Button>
+        <Button type="button" aria-label={`追加或覆盖：${m.name}`}
+          className="min-h-10 flex-1 !px-2.5 sm:min-h-11 sm:flex-none sm:!px-3"
+          icon={<Plus className="size-4 text-accent" />}
+          onClick={() => onPhoto("pair")}>
+          追加/覆盖
+        </Button>
+        {m.photo && <Button type="button" aria-label={`复制已有照片：${m.name}`}
+          className="min-h-10 flex-1 !px-2.5 sm:min-h-11 sm:flex-none sm:!px-3"
+          icon={<Copy className="size-4 text-accent" />}
+          onClick={onCopy}>
+          复制照片
+        </Button>}
+      </div>
+    </Card>
   );
 }
 
@@ -284,7 +346,7 @@ function EditPhotoMaterialDialog({ material, areas, onClose, onSaved }: {
       onSaved(areaChanged ? updated.photo_area_id : undefined);
     },
   });
-  const canSave = Boolean(name.trim()) && (nameChanged || areaChanged || boxChanged) && !save.isPending;
+  const canSave = Boolean(name.trim()) && !save.isPending;
   const close = () => { if (!save.isPending) onClose(); };
   return (
     <Dialog open title="编辑物料" description={material.code} onOpenChange={(open) => { if (!open) close(); }}
@@ -294,7 +356,12 @@ function EditPhotoMaterialDialog({ material, areas, onClose, onSaved }: {
           loading={save.isPending} disabled={!canSave}>保存</Button>
       </>}>
       <form id="photo-material-edit" className="space-y-3"
-        onSubmit={(e) => { e.preventDefault(); if (canSave) save.mutate(); }}>
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!canSave) return;
+          if (nameChanged || areaChanged || boxChanged) save.mutate();
+          else onClose();
+        }}>
         <Field label="物料名称" required>
           <Input required maxLength={300} value={name} disabled={save.isPending} className="min-h-11 !text-base"
             onChange={(e) => { setName(e.target.value); save.reset(); }} />
@@ -385,11 +452,13 @@ function StorageBoxField({ value, disabled, onChange, emptyLabel = "未登记", 
   );
 }
 
-type SplitPart = { id: number; name: string; photo?: File; ready?: File };
+type SplitPart = { id: number; name: string; photo?: File };
 
 function SplitMaterialDialog({ material, onClose }: { material: MaterialSummary; onClose: () => void }) {
-  const [parts, setParts] = useState<SplitPart[]>([{ id: 0, name: "" }, { id: 1, name: "" }]);
-  const nextId = useRef(2);
+  const minimumParts = material.has_children ? 1 : 2;
+  const [parts, setParts] = useState<SplitPart[]>(() =>
+    Array.from({ length: minimumParts }, (_, id) => ({ id, name: "" })));
+  const nextId = useRef(minimumParts);
   const client = useQueryClient();
   const save = useMutation({
     mutationFn: () => {
@@ -399,19 +468,21 @@ function SplitMaterialDialog({ material, onClose }: { material: MaterialSummary;
         form.append("names", part.name.trim());
         form.append("files", part.photo!);
       }
-      return api.post(`/api/materials/${material.id}/split`, form);
+      return api.post<{ order_completed?: boolean }>(`/api/materials/${material.id}/split`, form);
     },
-    onSuccess: async () => {
+    onSuccess: async (result) => {
       await client.invalidateQueries();
-      toast.success("已保存拆分后的子条目");
+      toast.success(result.order_completed ? "子物料照片已保存，已登记组合物料采购"
+        : material.has_children ? "已追加子物料" : "已保存拆分后的子条目");
       onClose();
     },
   });
-  const canSave = !save.isPending && parts.length >= 2 && parts.every((p) => p.name.trim() && p.photo && p.photo === p.ready);
+  const canSave = !save.isPending && parts.length >= minimumParts && parts.every((p) => p.name.trim() && p.photo);
   const update = (id: number, values: Partial<SplitPart>) =>
     setParts((current) => current.map((part) => part.id === id ? { ...part, ...values } : part));
   return (
-    <Dialog open title="拆分组合物料" description={material.name} onOpenChange={(open) => { if (!open && !save.isPending) onClose(); }}
+    <Dialog open title={material.has_children ? "追加子物料" : "拆分组合物料"}
+      description={material.name} onOpenChange={(open) => { if (!open && !save.isPending) onClose(); }}
       footer={<>
         <Button variant="ghost" disabled={save.isPending} onClick={onClose}>取消</Button>
         <Button variant="primary" disabled={!canSave} loading={save.isPending} onClick={() => save.mutate()}>保存子条目</Button>
@@ -420,7 +491,7 @@ function SplitMaterialDialog({ material, onClose }: { material: MaterialSummary;
         {parts.map((part, index) => <Card key={part.id} className="space-y-2 p-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-medium">子条目 {index + 1}</span>
-            {parts.length > 2 && <Button size="sm" variant="ghost" disabled={save.isPending}
+            {parts.length > minimumParts && <Button size="sm" variant="ghost" disabled={save.isPending}
               onClick={() => setParts((current) => current.filter((row) => row.id !== part.id))}>移除</Button>}
           </div>
           <Field label="名称" required>
@@ -429,9 +500,9 @@ function SplitMaterialDialog({ material, onClose }: { material: MaterialSummary;
           </Field>
           <Field label="照片" required>
             <Input type="file" aria-label={`子条目 ${index + 1} 照片`} accept="image/*" capture="environment" disabled={save.isPending}
-              onChange={(e) => { const photo = readPhoto(e); if (photo) update(part.id, { photo, ready: undefined }); }} />
+              onChange={(e) => { const photo = readPhoto(e); if (photo) update(part.id, { photo }); }} />
           </Field>
-          {part.photo && <PhotoPreview file={part.photo} onReady={(ready) => update(part.id, { ready })} />}
+          {part.photo && <PhotoPreview file={part.photo} />}
         </Card>)}
         <Button className="min-h-11 w-full" disabled={save.isPending} icon={<Plus className="size-4" />}
           onClick={() => { const id = nextId.current++; setParts((current) => [...current, { id, name: "" }]); }}>添加子条目</Button>
@@ -452,7 +523,7 @@ function GroupBoxDialog({ material, onClose }: { material: MaterialSummary; onCl
   const children = details.data?.children ?? [];
   const assignments = children.map((child) => ({ child, ...storageChoice(selected[child.id] ?? "") }))
     .filter((item) => item.storage_box !== null);
-  const canSave = assignments.length > 0 && assignments.every((item) => item.storage_week === schedule.data?.week);
+  const canSave = assignments.every((item) => item.storage_week === schedule.data?.week);
   const save = useMutation({
     mutationFn: () => api.patch(`/api/materials/${material.id}/child-boxes`, {
       storage_week: schedule.data?.week,
@@ -474,7 +545,10 @@ function GroupBoxDialog({ material, onClose }: { material: MaterialSummary; onCl
     <Dialog open title="为子条目分箱" description={material.name} onOpenChange={(open) => { if (!open && !save.isPending) onClose(); }}
       footer={<>
         <Button variant="ghost" disabled={save.isPending} onClick={onClose}>取消</Button>
-        <Button variant="primary" disabled={!canSave || save.isPending} loading={save.isPending} onClick={() => save.mutate()}>保存箱号</Button>
+        <Button variant="primary" disabled={!canSave || save.isPending} loading={save.isPending}
+          onClick={() => assignments.length ? save.mutate() : onClose()}>
+          {assignments.length ? "保存箱号" : "不分箱，完成"}
+        </Button>
       </>}>
       <div className="space-y-3">
         {details.isPending && <Skeleton className="h-16" />}
@@ -497,7 +571,7 @@ function PhotoIntakeFields({ box, currentBox, requiresPose, disabled, onBoxChang
   return (
     <>
       {!hideBox && <StorageBoxField value={box} disabled={disabled} onChange={onBoxChange}
-        emptyLabel={currentBox ? "保持 " + currentBox : undefined} />}
+        emptyLabel={currentBox ? "保持 " + currentBox : "未分箱（选填）"} />}
       <label className="flex min-h-11 items-center gap-2 text-sm">
         <input type="checkbox" className="size-4 accent-accent" checked={boxed || requiresPose}
           disabled={disabled || boxed} onChange={(e) => onPoseChange(e.target.checked)} />
@@ -520,19 +594,18 @@ interface MaterialDetailLink {
   photos?: { id: string; url: string; thumb: string; role?: "demo" | "instance" }[];
 }
 
-export function PhotoConfirmation({ draft, pending, pendingMode, error, onCancel, onRetake, onConfirm, purchaseLinkOnly = false }: {
+export function PhotoConfirmation({ draft, pending, pendingMode, error, onCancel, onRetake, onConfirm, mobileIntake = false }: {
   draft: PhotoDraft; pending: boolean; pendingMode?: "supplement" | "overwrite" | "append"; error?: string; onCancel: () => void;
-  purchaseLinkOnly?: boolean;
+  mobileIntake?: boolean;
   onRetake: (event: ChangeEvent<HTMLInputElement>) => void; onConfirm: (opts: PhotoUploadOptions) => void;
 }) {
   const retake = useRef<HTMLInputElement>(null);
-  const [ready, setReady] = useState<File | null>(null);
   const [link, setLink] = useState("");
   const [selectedLinkId, setSelectedLinkId] = useState<string>("");
   const [box, setBox] = useState("");
   const [requiresPose, setRequiresPose] = useState<boolean>();
   const intakeOptions = { storageBox: box || undefined, requiresPose };
-  const intake = purchaseLinkOnly && <PhotoIntakeFields box={box} currentBox={storageLabel(draft.material)} hideBox={draft.material.has_children}
+  const intake = mobileIntake && <PhotoIntakeFields box={box} currentBox={storageLabel(draft.material)} hideBox={draft.material.has_children}
     requiresPose={requiresPose ?? draft.material.requires_pose ?? false} disabled={pending}
     onBoxChange={setBox} onPoseChange={setRequiresPose} />;
   const isSupplement = draft.intent === "supplement";
@@ -543,7 +616,7 @@ export function PhotoConfirmation({ draft, pending, pendingMode, error, onCancel
     enabled: isSupplement,
   });
   // pairing is about 实例照片; a link's 示范照片 (the shop's picture) does not count as having one
-  const activeLinks = (detail.data?.links ?? []).filter((l) => !l.archived && (!purchaseLinkOnly || PURCHASE_URL.test(l.url)))
+  const activeLinks = (detail.data?.links ?? []).filter((l) => !l.archived && (!mobileIntake || PURCHASE_URL.test(l.url)))
     .map((l) => ({ ...l, photos: l.photos?.filter((p) => p.role !== "demo") }));
 
   useEffect(() => {
@@ -551,14 +624,16 @@ export function PhotoConfirmation({ draft, pending, pendingMode, error, onCancel
     if (selectedLinkId) return;
     if (activeLinks.length > 0) {
       const missingPhoto = activeLinks.find((l) => !l.photos || l.photos.length === 0);
-      setSelectedLinkId((missingPhoto ?? activeLinks[0]).id);
+      const ordered = draft.material.ordering ? draft.material.ordering_link : null;
+      const orderLink = activeLinks.find((l) => l.id === ordered?.id && l.url === ordered.url);
+      setSelectedLinkId(ordered && !orderLink ? "__none__" : (orderLink ?? missingPhoto ?? activeLinks[0]).id);
     }
-  }, [isSupplement, activeLinks, selectedLinkId]);
+  }, [isSupplement, activeLinks, selectedLinkId, draft.material.ordering, draft.material.ordering_link]);
 
   const hasExisting = Boolean(draft.material.photo || draft.material.link);
-  const invalidLink = purchaseLinkOnly && Boolean(link.trim()) && !PURCHASE_URL.test(link);
-  const canSubmit = ready === draft.file && !pending && !invalidLink
-    && (!purchaseLinkOnly || !isSupplement || activeLinks.length > 0);
+  const invalidLink = mobileIntake && Boolean(link.trim()) && !PURCHASE_URL.test(link);
+  const canSubmit = !pending && !invalidLink;
+  const supplementLinkId = selectedLinkId || (mobileIntake && activeLinks.length === 0 ? "__none__" : undefined);
 
   if (isSupplement) {
     return (
@@ -568,13 +643,13 @@ export function PhotoConfirmation({ draft, pending, pendingMode, error, onCancel
           <Button type="button" variant="ghost" className="min-h-11 !px-3" disabled={pending} onClick={onCancel}>取消</Button>
           <Button type="button" className="min-h-11 !px-3" disabled={pending} onClick={() => retake.current?.click()}>重拍</Button>
           <Button type="button" variant="primary" className="min-h-11 !px-3" loading={pending} disabled={!canSubmit}
-            onClick={() => onConfirm({ ...intakeOptions, mode: "supplement", linkId: selectedLinkId || undefined })}>
+            onClick={() => onConfirm({ ...intakeOptions, mode: "supplement", linkId: supplementLinkId })}>
             {pending ? "上传中" : "确认补充照片"}
           </Button>
         </>}>
         <input ref={retake} type="file" accept="image/*" capture="environment" hidden onChange={onRetake} />
         <div className="space-y-3">
-          <PhotoPreview file={draft.file} onReady={setReady} />
+          <PhotoPreview file={draft.file} />
           {intake}
           {detail.isPending ? (
             <p className="text-[12.5px] text-ink-3">正在读取该物料已有购买链接…</p>
@@ -612,7 +687,9 @@ export function PhotoConfirmation({ draft, pending, pendingMode, error, onCancel
             </div>
           ) : (
             <p className="rounded-xl border border-line bg-sunken/50 px-3 py-2 text-[12.5px] text-ink-3">
-              {purchaseLinkOnly ? "该物料暂无可用购买链接。" : "该物料暂无购买链接，将直接补充到「实例照片」。"}
+              {detail.isError && mobileIntake
+                ? "暂时无法读取购买链接，照片可直接保存为「实例照片」。"
+                : "该物料暂无可用购买链接，将直接补充到「实例照片」。"}
             </p>
           )}
         </div>
@@ -648,7 +725,7 @@ export function PhotoConfirmation({ draft, pending, pendingMode, error, onCancel
             </div>
           </div>
         )}
-        <PhotoPreview file={draft.file} onReady={setReady} />
+        <PhotoPreview file={draft.file} />
         {intake}
         <Field label="购买链接（选填，与本次照片配对）" error={invalidLink ? "请输入有效的购买链接。" : undefined}>
           <Input type="text" maxLength={4000} value={link} disabled={pending} className="min-h-11 !text-base"
@@ -686,7 +763,6 @@ function RegistrationDialog({ areas, initialArea, onClose, onCreated }: {
   const [requiresPose, setRequiresPose] = useState<boolean>();
   const [link, setLink] = useState("");
   const [file, setFile] = useState<File | null>(null);
-  const [ready, setReady] = useState<File | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const client = useQueryClient();
   const register = useMutation({
@@ -698,7 +774,7 @@ function RegistrationDialog({ areas, initialArea, onClose, onCreated }: {
       if (box) appendStorageChoice(form, box);
       if (requiresPose !== undefined) form.append("requires_pose", String(requiresPose));
       if (targetId) {
-        form.append("require_purchase_link", "true");
+        if (link.trim()) form.append("require_purchase_link", "true");
         form.append("overwrite_material_id", targetId);
         form.append("mode", mode ?? "overwrite");
       } else if (areaId) {
@@ -717,7 +793,7 @@ function RegistrationDialog({ areas, initialArea, onClose, onCreated }: {
     },
   });
   const invalidLink = Boolean(link.trim()) && !PURCHASE_URL.test(link);
-  const canRegister = Boolean(name.trim()) && !invalidLink && Boolean(file) && ready === file && !register.isPending;
+  const canRegister = Boolean(name.trim()) && !invalidLink && Boolean(file) && !register.isPending;
   const close = () => { if (!register.isPending) onClose(); };
   const duplicateCandidates: DuplicateCandidate[] =
     register.error instanceof ApiError && register.error.code === "possible_duplicate" && Array.isArray(register.error.details?.candidates)
@@ -755,7 +831,7 @@ function RegistrationDialog({ areas, initialArea, onClose, onCreated }: {
           <p className="label">物料照片<span className="ml-0.5 text-rose-600">*</span></p>
           <input ref={picker} type="file" accept="image/*" capture="environment" hidden
             onChange={(e) => { const photo = readPhoto(e); if (photo) { setFile(photo); register.reset(); } }} />
-          {file && <PhotoPreview file={file} onReady={setReady} />}
+          {file && <PhotoPreview file={file} />}
           <Button type="button" className="min-h-11 w-full" icon={<Camera className="size-4 text-accent" />}
             disabled={register.isPending} onClick={() => picker.current?.click()}>{file ? "重新拍照" : "拍摄物料照片"}</Button>
         </div>
@@ -823,13 +899,13 @@ function RegistrationDialog({ areas, initialArea, onClose, onCreated }: {
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <Button type="button" variant="primary" className="min-h-10 w-full"
-                        disabled={!file || ready !== file || register.isPending}
-                        onClick={() => { if (file && ready === file) register.mutate({ photo: file, targetId: c.id, mode: "append" }); }}>
+                        disabled={!file || register.isPending}
+                        onClick={() => { if (file) register.mutate({ photo: file, targetId: c.id, mode: "append" }); }}>
                         追加一组到 {c.code}
                       </Button>
                       <Button type="button" variant="danger" className="min-h-10 w-full"
-                        disabled={!file || ready !== file || register.isPending}
-                        onClick={() => { if (file && ready === file) register.mutate({ photo: file, targetId: c.id, mode: "overwrite" }); }}>
+                        disabled={!file || register.isPending}
+                        onClick={() => { if (file) register.mutate({ photo: file, targetId: c.id, mode: "overwrite" }); }}>
                         {link.trim() ? `强制覆盖 ${c.code}` : `强制覆盖图片`}
                       </Button>
                     </div>
@@ -847,7 +923,7 @@ function RegistrationDialog({ areas, initialArea, onClose, onCreated }: {
   );
 }
 
-function PhotoPreview({ file, onReady }: { file: File; onReady: (file: File) => void }) {
+function PhotoPreview({ file }: { file: File }) {
   const [preview, setPreview] = useState<{ url: string; file: File } | null>(null);
   const [failed, setFailed] = useState("");
   useEffect(() => {
@@ -857,7 +933,7 @@ function PhotoPreview({ file, onReady }: { file: File; onReady: (file: File) => 
   }, [file]);
   const url = preview?.file === file ? preview.url : "";
   if (!url) return null;
-  if (failed === url) return <p role="alert" className="rounded-lg bg-sunken p-4 text-sm text-rose-700">浏览器无法预览这张照片，请重拍或选择 JPEG、PNG 图片。</p>;
+  if (failed === url) return <p role="alert" className="rounded-lg bg-sunken p-4 text-sm text-rose-700">浏览器无法预览这张照片，仍可上传，由服务器校验。</p>;
   return <img key={url} alt="待上传的物料照片" src={url} className="max-h-[40dvh] w-full rounded-xl bg-sunken object-contain"
-    onLoad={() => onReady(file)} onError={() => setFailed(url)} />;
+    onError={() => setFailed(url)} />;
 }

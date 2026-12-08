@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -11,6 +11,7 @@ import { Page, PageHeader } from "@/shell/Shell";
 import { Badge, Button, Checkbox, cx, Empty, Input, Pagination, Segmented, Skeleton, Stars, Tip } from "@/ui/core";
 import { Dialog } from "@/ui/overlay";
 import { PlaceGlyph } from "@/ui/glyphs";
+import { AreaFilterRail } from "@/ui/facets";
 import { CollectionBadge, TaskStatusBadge } from "@/ui/status";
 
 const STATUS_TABS: { value: string; label: string; statuses: TaskStatus[] }[] = [
@@ -82,24 +83,8 @@ export function TasksPage() {
       </PageHeader>
       <Page className="grid items-start gap-6 pb-28 lg:grid-cols-[188px_1fr]">
         <aside className="sticky top-4 hidden max-h-[calc(100vh-2rem)] overflow-y-auto lg:block">
-          <div className="label mb-1.5 px-2.5">场景区</div>
-          <nav className="space-y-0.5">
-            <RailItem active={!area} onClick={() => set({ area: null, scene: null })} label="全部" />
-            {areas?.filter((a) => !a.archived).map((a) => (
-              <div key={a.id}>
-                <RailItem active={area === a.id && !scene} onClick={() => set({ area: area === a.id && !scene ? null : a.id, scene: null })}
-                  label={a.name} count={a.stats.total} icon={<PlaceGlyph icon={a.icon} size="xs" />} />
-                {area === a.id && a.scenes.length > 0 && (
-                  <div className="my-0.5 ml-3 border-l border-line pl-1.5">
-                    {a.scenes.map((s) => (
-                      <RailItem key={s.id} small active={scene === s.id} onClick={() => set({ scene: scene === s.id ? null : s.id })}
-                        label={s.name} count={s.task_count} icon={<PlaceGlyph icon={s.icon || a.icon} size="xs" />} />
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
-          </nav>
+          <AreaFilterRail areas={areas} area={area} scene={scene} showTaskCounts
+            onChange={(nextArea, nextScene) => set({ area: nextArea, scene: nextScene })} />
         </aside>
         <div className="min-w-0 space-y-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -203,18 +188,6 @@ export function TasksPage() {
       </Page>
       <SelectionBar selected={selected} onClear={() => setSelected(new Map())} />
     </>
-  );
-}
-
-function RailItem({ label, count, active, onClick, small, icon }: { label: string; count?: number; active: boolean; onClick: () => void; small?: boolean; icon?: ReactNode }) {
-  return (
-    <button type="button" onClick={onClick}
-      className={cx("flex w-full items-center justify-between gap-2 rounded-lg px-2.5 text-left transition-colors",
-        small ? "py-1 text-[12.5px]" : "py-1.5 text-[13px]",
-        active ? "bg-accent-soft font-medium text-accent-ink" : "text-ink-2 hover:bg-sunken hover:text-ink")}>
-      <span className="flex min-w-0 items-center gap-2">{icon}<span className="truncate">{label}</span></span>
-      {count !== undefined && <span className={cx("num text-[12px]", active ? "text-accent-ink/70" : "text-ink-3")}>{count}</span>}
-    </button>
   );
 }
 

@@ -6,13 +6,13 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from rapidfuzz import fuzz, process
-from sqlalchemy import delete, func, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy.orm import Session, aliased
 
 from ..enums import CATEGORY_BY_CODE, FOOD_NOTICE, STRUCTURES
 from ..errors import AppError, invalid
 from ..models import (Area, AuditLog, Material, MaterialAlias, MaterialDistinctPair, MaterialDraft, MaterialLink,
-                      Purchase, PurchaseRequest, StoredFile, Task, TaskMaterial)
+                      Purchase, PurchaseRequest, Scene, StoredFile, Task, TaskMaterial)
 from . import coverage
 from .common import audit, check_version, clean, get, like, norm, num
 
@@ -56,6 +56,7 @@ def summary(m: Material, cov: list | None = None, extra: dict | None = None) -> 
         "structure": m.structure,
         "structure_label": STRUCTURES.get(m.structure, m.structure), "brand": m.brand, "spec": m.spec,
         "manager": m.manager, "memo": m.memo, "requires_pose": m.requires_pose, "reusable": m.reusable, "ordering": m.ordering,
+        "ordering_link": m.ordering_link,
         "unsuitable": m.unsuitable, "unsuitable_reason": m.unsuitable_reason,
         "archived": m.archived_at is not None and not m.merged_into_id,
         "merged_into_id": str(m.merged_into_id) if m.merged_into_id else None,
@@ -71,10 +72,32 @@ def summary(m: Material, cov: list | None = None, extra: dict | None = None) -> 
     }
 
 
+def _filter_place(stmt, area_id: UUID | None, scene_id: UUID | None):
+    active_areas = select(Area.id).where(Area.archived_at.is_(None))
+    if area_id:
+        active_areas = active_areas.where(Area.id == area_id)
+    combo = aliased(Task)
+    task_place = Task.area_id.in_(active_areas)
+    combo_place = combo.area_id.in_(active_areas)
+    if scene_id:
+        scene_areas = select(Scene.area_id).where(Scene.id == scene_id, Scene.archived_at.is_(None))
+        active_areas = active_areas.where(Area.id.in_(scene_areas))
+        task_place = and_(Task.area_id.in_(active_areas), Task.scene_id == scene_id)
+        combo_place = and_(combo.area_id.in_(active_areas), combo.scene_id == scene_id)
+    used = (select(TaskMaterial.material_id).join(Task, Task.id == TaskMaterial.task_id)
+            .outerjoin(combo, combo.id == Task.combo_id)
+            .where(Task.archived_at.is_(None), combo.archived_at.is_(None), or_(task_place, combo_place)))
+    registered_here = Material.photo_area_id.in_(active_areas)
+    no_registration_area = Material.photo_area_id.is_(None)
+    if scene_id:
+        return stmt.where(Material.id.in_(used), or_(registered_here, no_registration_area))
+    return stmt.where(or_(registered_here, and_(no_registration_area, Material.id.in_(used))))
+
+
 def query(db: Session, *, q: str = "", category: str | None = None, structure: str | None = None,
           manager: str | None = None, purchase: str | None = None, has_link: bool | None = None,
           pose: str | None = None, archived: bool = False, review: bool = False, sort: str = "code",
-          duplicates: str = ""):
+          duplicates: str = "", area_id: UUID | None = None, scene_id: UUID | None = None):
     """`duplicates`: "" hides materials merged into another one, "include" lists them too (they stay
     visible, marked with what they reuse), "only" lists nothing else."""
     if duplicates == "only":
@@ -84,6 +107,8 @@ def query(db: Session, *, q: str = "", category: str | None = None, structure: s
     else:
         stmt = select(Material).where(Material.merged_into_id.is_(None))
         stmt = stmt.where(Material.archived_at.is_not(None) if archived else Material.archived_at.is_(None))
+    if area_id or scene_id:
+        stmt = _filter_place(stmt, area_id, scene_id)
     if category:
         stmt = stmt.where(Material.category == category)
     if structure:
@@ -115,10 +140,10 @@ FACETS = ("category", "purchase", "structure", "pose", "manager")
 
 
 def facets(db: Session, *, q: str = "", archived: bool = False, review: bool = False, duplicates: str = "",
-           **active) -> dict:
+           area_id: UUID | None = None, scene_id: UUID | None = None, **active) -> dict:
     """Counts for every filter value. Each facet honours all *other* active filters, so the numbers
     always say how many rows clicking that value would show."""
-    base = query(db, q=q, archived=archived, duplicates=duplicates).order_by(None).subquery()
+    base = query(db, q=q, archived=archived, duplicates=duplicates, area_id=area_id, scene_id=scene_id).order_by(None).subquery()
     rows = db.execute(select(base.c.id, base.c.category, base.c.structure, base.c.manager, base.c.requires_pose,
                              base.c.category_review)).all()
     cov = coverage.by_material(db, {r.id for r in rows}) if rows else {}
@@ -143,12 +168,12 @@ def facets(db: Session, *, q: str = "", archived: bool = False, review: bool = F
             if not misses or misses == [f]:
                 out[f][v[f]] = out[f].get(v[f], 0) + 1
     dup_count = db.scalar(select(func.count()).select_from(
-        query(db, q=q, duplicates="only").order_by(None).subquery()))
+        query(db, q=q, duplicates="only", area_id=area_id, scene_id=scene_id).order_by(None).subquery()))
     return {"total": total, "review": review_count, "duplicates": dup_count, **out}
 
 
 def page(db: Session, stmt, page_no: int, page_size: int, purchase: str | None = None, *,
-         purchase_url_only: bool = False) -> dict:
+         purchase_url_only: bool = False, include_child_photos: bool = False) -> dict:
     page_no, page_size = max(page_no, 1), min(max(page_size, 1), 200)
     if purchase:
         rows = list(db.scalars(stmt))
@@ -180,10 +205,14 @@ def page(db: Session, stmt, page_no: int, page_size: int, purchase: str | None =
         photos.setdefault(material_id, f"/api/files/{file_id}?thumb=1")
         if role == "instance":
             instances.add(material_id)
+    child_photos = child_photo_tiles(db, {m.id for m in chosen if m.has_children}) if include_child_photos else {}
     reused = duplicate_targets(db, chosen)
     items = [summary(m, cov.get(m.id), {"task_count": usage.get(m.id, 0), "link": links.get(m.id),
-                                        "photo": photos.get(m.id), "has_instance_photo": m.id in instances,
-                                        "duplicate_of": reused.get(m.id)}) for m in chosen]
+                                        "photo": photos.get(m.id), "has_instance_photo": m.id in instances
+                                        or any(tile["role"] == "instance" for tile in child_photos.get(m.id, [])),
+                                        "duplicate_of": reused.get(m.id),
+                                        **({"child_photos": child_photos.get(m.id, [])} if include_child_photos else {})})
+             for m in chosen]
     return {"items": items, "total": total, "page": page_no, "page_size": page_size}
 
 
@@ -203,11 +232,51 @@ def active_children(db: Session, parent_id: UUID, *, lock: bool = False) -> list
     return list(db.scalars(stmt.with_for_update() if lock else stmt))
 
 
+def child_photo_tiles(db: Session, parent_ids: set[UUID]) -> dict[UUID, list[dict]]:
+    if not parent_ids:
+        return {}
+    photo = (
+        select(StoredFile.id)
+        .where(StoredFile.material_id == Material.id, StoredFile.kind == "photo", StoredFile.deleted_at.is_(None))
+        .order_by((StoredFile.role == "instance").desc(), StoredFile.created_at.desc(), StoredFile.id)
+        .limit(1)
+        .correlate(Material)
+        .scalar_subquery()
+    )
+    children = select(Material.parent_material_id, Material.id, Material.name, StoredFile.id, StoredFile.role).outerjoin(
+        StoredFile, StoredFile.id == photo
+    ).where(
+        Material.parent_material_id.in_(parent_ids), Material.archived_at.is_(None), Material.merged_into_id.is_(None)
+    ).order_by(Material.code)
+    tiles: dict[UUID, list[dict]] = {}
+    for parent_id, child_id, name, photo_id, role in db.execute(children):
+        url = f"/api/files/{photo_id}" if photo_id else None
+        tiles.setdefault(parent_id, []).append({
+            "id": str(child_id), "name": name, "url": url, "thumb": f"{url}?thumb=1" if url else None, "role": role,
+        })
+    return tiles
+
+
+def link_recency():
+    return func.coalesce(MaterialLink.updated_at, MaterialLink.created_at).desc(), MaterialLink.id.desc()
+
+
+def default_purchase_link(db: Session, material_id: UUID) -> MaterialLink | None:
+    return db.scalar(select(MaterialLink).where(
+        MaterialLink.material_id == material_id, MaterialLink.archived_at.is_(None),
+        MaterialLink.url != ""
+    ).order_by(*link_recency()).limit(1))
+
+
+def purchase_link_snapshot(link: MaterialLink | None) -> dict:
+    return {"id": str(link.id), "url": link.url} if link else {"id": None, "url": ""}
+
+
 def detail(db: Session, material_id) -> dict:
     m = resolve(db, material_id)
     cov = coverage.by_material(db, {m.id}).get(m.id, [])
     raw_links = list(db.scalars(select(MaterialLink).where(MaterialLink.material_id == m.id)
-                                .order_by(MaterialLink.archived_at.nulls_first(), MaterialLink.created_at)))
+                                .order_by(MaterialLink.archived_at.nulls_first(), *link_recency())))
     aliases = [a.alias for a in db.scalars(select(MaterialAlias).where(MaterialAlias.material_id == m.id))]
     merged = [{"id": str(x.id), "code": code(x), "name": x.name, "spec": x.spec}
               for x in db.scalars(select(Material).where(Material.merged_into_id == m.id).order_by(Material.code))]
@@ -235,6 +304,7 @@ def detail(db: Session, material_id) -> dict:
         "notes": m.notes, "provenance": m.provenance, "aliases": aliases, "links": links, "merged": merged,
         "photos": photos, "mesh_path": m.mesh_path, "reusable_note": m.reusable_note,
         "children": [summary(child) for child in active_children(db, m.id)] if m.has_children else [],
+        "child_photos": child_photo_tiles(db, {m.id}).get(m.id, []) if m.has_children else [],
         "food_notice": FOOD_NOTICE if m.category == "food" else "", "usage_by_area": usage,
         "usage_by_task": by_task,
         "requested_id": str(material_id),
@@ -440,6 +510,13 @@ def update_material(db: Session, material_id, payload: dict, actor: str, *,
         raise invalid("该物料已合并到其他物料，请编辑合并后的物料。")
     check_version(m, payload.get("expected_version"))
     fields = _fields(payload, partial=True)
+    if "purchase_link_url" in payload:
+        if m.archived_at:
+            raise invalid("该物料已归档，无法修改购买链接。")
+        value = payload["purchase_link_url"]
+        if not isinstance(value, str):
+            raise invalid("购买链接格式不正确。")
+        _update_default_purchase_link(db, m, value, actor)
     if "photo_area_id" in payload:
         fields["photo_area_id"] = validate_photo_area(db, payload["photo_area_id"])
     if "storage_box" in payload:
@@ -453,6 +530,29 @@ def update_material(db: Session, material_id, payload: dict, actor: str, *,
             validate_storage_week(payload.get("storage_week"), week)
             fields["storage_week"] = week
             fields["requires_pose"] = True
+    if "ordering_link_id" in payload and not fields.get("ordering", m.ordering):
+        raise invalid("请先标记为采购中。")
+    if "ordering_link_id" in payload or fields.get("ordering") and not m.ordering:
+        if "ordering_link_id" not in payload:
+            link = default_purchase_link(db, m.id)
+        elif payload["ordering_link_id"] is None:
+            link = None
+        else:
+            link = get(db, MaterialLink, payload["ordering_link_id"], "购买链接")
+            if link.material_id != m.id or link.archived_at or not link.url:
+                raise invalid("请选择该物料的有效购买链接。")
+        fields["ordering_link"] = purchase_link_snapshot(link)
+        if fields.get("ordering", m.ordering) and payload.get("require_demo_photo", True):
+            has_demo = bool(db.scalar(select(StoredFile.id).where(
+                StoredFile.material_id == m.id,
+                StoredFile.kind == "photo",
+                StoredFile.role == "demo",
+                StoredFile.deleted_at.is_(None),
+            ).limit(1)))
+            if not has_demo:
+                raise invalid("标记为采购中前，请先粘贴或导入购买页面的商品截图。")
+    elif fields.get("ordering") is False:
+        fields["ordering_link"] = None
     before = {k: getattr(m, k) for k in fields}
     for k, v in fields.items():
         setattr(m, k, v)
@@ -470,13 +570,33 @@ def update_material(db: Session, material_id, payload: dict, actor: str, *,
     return m
 
 
+def _update_default_purchase_link(db: Session, material: Material, value: str, actor: str) -> None:
+    url = clean(value)
+    current = default_purchase_link(db, material.id)
+    if current and current.url != url:
+        payload = link_dict(current) | {"url": url or current.url, "archived": not url}
+        _save_material_link(db, material, payload, actor, current.id)
+    elif not current and url:
+        _save_material_link(db, material, {"kind": "online", "url": url}, actor)
+
+
 def save_link(db: Session, material_id, payload: dict, actor: str, link_id=None) -> MaterialLink:
     m = resolve(db, material_id)
+    db.refresh(m, with_for_update=True)
+    link = _save_material_link(db, m, payload, actor, link_id)
+    m.updated_at = link.updated_at
+    m.version += 1
+    return link
+
+
+def _save_material_link(db: Session, m: Material, payload: dict, actor: str, link_id=None) -> MaterialLink:
     data = _validate_link(payload)
+    previous_url = None
     if link_id:
         link = get(db, MaterialLink, link_id, "购买链接", lock=True)
         if link.material_id != m.id:
             raise invalid("链接不属于该物料。")
+        previous_url = link.url
         for k, v in data.items():
             setattr(link, k, v)
         if "archived" in payload:
@@ -484,9 +604,10 @@ def save_link(db: Session, material_id, payload: dict, actor: str, link_id=None)
     else:
         link = MaterialLink(material_id=m.id, **data)
         db.add(link)
-    m.updated_at = now()
-    audit(db, "material", m.id, "link_saved", actor, url=data["url"])
+    link.updated_at = now()
     db.flush()
+    audit(db, "material", m.id, "link_saved", actor, url=data["url"], link_id=str(link.id),
+          previous_url=previous_url, archived=link.archived_at is not None)
     return link
 
 

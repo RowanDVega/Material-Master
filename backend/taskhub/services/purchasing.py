@@ -11,8 +11,9 @@ from ..errors import invalid
 from ..models import Area, AuditLog, Material, MaterialLink, Purchase, PurchaseRequest, StoredFile, Task, TaskMaterial
 from . import coverage
 from .common import audit, clean, get, norm, num
+from .materials import BEIJING, child_photo_tiles, default_purchase_link, duplicate_targets, link_recency, purchase_link_snapshot, resolve
 from .materials import code as material_code
-from .materials import duplicate_targets, resolve, summary as material_summary
+from .materials import summary as material_summary
 
 
 def now():
@@ -52,24 +53,33 @@ def link_info(links: dict | None) -> dict:
             "tasks": sum(len(ids) for ids in links["other"].values())}
 
 
-def _with_instance_photo(db: Session, ids) -> set:
-    """Materials with a 实例照片 (a photo of the real object; 示范照片 from shops do not count)."""
-    return set(db.scalars(select(StoredFile.material_id).where(
-        StoredFile.material_id.in_(ids), StoredFile.kind == "photo", StoredFile.role == "instance",
-        StoredFile.deleted_at.is_(None))))
+def _photo_previews(db: Session, materials) -> tuple[dict, set]:
+    photos, instance_materials = {}, set()
+    ids = [material.id for material in materials]
+    rows = select(StoredFile.id, StoredFile.material_id, StoredFile.role).where(
+        StoredFile.material_id.in_(ids), StoredFile.kind == "photo", StoredFile.deleted_at.is_(None)
+    ).order_by(StoredFile.created_at.desc())
+    for file_id, material_id, role in db.execute(rows):
+        photos.setdefault(material_id, f"/api/files/{file_id}?thumb=1")
+        if role == "instance":
+            instance_materials.add(material_id)
+    groups = child_photo_tiles(db, {material.id for material in materials if material.has_children})
+    for parent_id, tiles in groups.items():
+        for tile in tiles:
+            if tile["thumb"]:
+                photos.setdefault(parent_id, tile["thumb"])
+            if tile["role"] == "instance":
+                instance_materials.add(parent_id)
+    return photos, instance_materials
 
 
-def _extras(db: Session, ids) -> tuple[dict, dict]:
-    links: dict[UUID, MaterialLink] = {}
+def _default_links(db: Session, ids) -> dict:
+    links = {}
     for link in db.scalars(select(MaterialLink).where(MaterialLink.material_id.in_(ids), MaterialLink.archived_at.is_(None))
-                           .order_by(MaterialLink.created_at)):
+                           .order_by(*link_recency())):
         if link.url and link.material_id not in links:
             links[link.material_id] = link
-    photos = {}
-    for f in db.scalars(select(StoredFile).where(StoredFile.material_id.in_(ids), StoredFile.kind == "photo",
-                                                  StoredFile.deleted_at.is_(None)).order_by(StoredFile.created_at.desc())):
-        photos.setdefault(f.material_id, f"/api/files/{f.id}?thumb=1")
-    return links, photos
+    return links
 
 
 def others(db: Session, cov: dict, q: str = "") -> list[dict]:
@@ -87,15 +97,16 @@ def others(db: Session, cov: dict, q: str = "") -> list[dict]:
     ids = [m.id for m in rows]
     tl = task_links(db, ids)
     reused = duplicate_targets(db, rows)
-    links, photos = _extras(db, ids)
-    real = _with_instance_photo(db, ids)
+    links = _default_links(db, ids)
+    photos, real = _photo_previews(db, rows)
     rank = {"reuse": 0, "unpublished": 1, "none": 2}
     items = []
     for m in rows:
         info = link_info(tl.get(m.id))
         link = links.get(m.id)
         items.append(material_summary(m, None, {
-            "link": link.url if link else None, "link_spec": link.spec if link else "", "photo": photos.get(m.id),
+            "link": link.url if link else None, "link_id": str(link.id) if link else None,
+            "link_spec": link.spec if link else "", "photo": photos.get(m.id),
             "has_instance_photo": m.id in real, "notes": m.notes,
             "unit": DEFAULT_UNIT, "task_count": info["tasks"], "areas": [], "area_required": None, "extra": 0,
             "task_link": info, "duplicate_of": reused.get(m.id),
@@ -119,15 +130,14 @@ def overview(db: Session, area_id: UUID | None = None, status: str | None = None
     materials = {m.id: m for m in db.scalars(select(Material).where(Material.id.in_(cov)))}
     areas = {a.id: a.name for a in db.scalars(select(Area))}
     links: dict[UUID, MaterialLink] = {}
+    offline_ids: set[str] = set()
     for link in db.scalars(select(MaterialLink).where(MaterialLink.material_id.in_(cov), MaterialLink.archived_at.is_(None))
-                           .order_by(MaterialLink.created_at)):
+                           .order_by(*link_recency())):
         if link.url and link.material_id not in links:
             links[link.material_id] = link
-    photos = {}
-    for f in db.scalars(select(StoredFile).where(StoredFile.material_id.in_(cov), StoredFile.kind == "photo",
-                                                  StoredFile.deleted_at.is_(None)).order_by(StoredFile.created_at.desc())):
-        photos.setdefault(f.material_id, f"/api/files/{f.id}?thumb=1")
-    real = _with_instance_photo(db, list(cov))
+        elif link.kind == "offline":
+            offline_ids.add(str(link.material_id))
+    photos, real = _photo_previews(db, materials.values())
     key = norm(q)
     tl = task_links(db, list(cov))
     owner = coverage.owners(db, cov)
@@ -148,8 +158,8 @@ def overview(db: Session, area_id: UUID | None = None, status: str | None = None
                 by_area[aid] = by_area.get(aid, 0) + qty
         link = links.get(mid)
         items.append(material_summary(m, entries, {
-            "link": link.url if link else None, "link_spec": link.spec if link else "",
-            "photo": photos.get(mid), "has_instance_photo": mid in real, "notes": m.notes,
+            "link": link.url if link else None, "link_id": str(link.id) if link else None,
+            "link_spec": link.spec if link else "", "photo": photos.get(mid), "has_instance_photo": mid in real, "notes": m.notes,
             "unit": entries[0].unit if len(entries) == 1 else "、".join(c.unit for c in entries),
             "task_count": len(set().union(*(c.tasks for c in entries))),
             "areas": sorted(({"id": str(a), "name": areas.get(a, "?"), "required": num(q)} for a, q in by_area.items()),
@@ -160,7 +170,7 @@ def overview(db: Session, area_id: UUID | None = None, status: str | None = None
             "owner_area": {"id": str(owner[mid]), "name": areas.get(owner[mid], "?")} if owner.get(mid) else None,
         }))
     order = {"unsuitable": 0, "pending": 1, "partial": 2, "ordering": 3, "covered": 4, "reuse": 5}
-    items.sort(key=lambda x: (order.get(x["purchase"]["status"], 9), 1 if x.get("link") else 0, x["name"]))
+    items.sort(key=lambda x: (order.get(x["purchase"]["status"], 9), 2 if ((not x.get("link") and x["id"] in offline_ids) or "线下" in (x.get("notes") or "") or "线下" in (x.get("memo") or "")) else (0 if (not x.get("link") and not x.get("photo")) else 1), x["name"]))
     return {"items": items, "counts": counts | extra_counts, "others": rest}
 
 
@@ -204,23 +214,97 @@ def _quantity(value) -> Decimal:
     return q
 
 
-def record(db: Session, payload: dict, actor: str, source: str = "manual", workbook_key: str | None = None) -> Purchase:
-    m = resolve(db, payload.get("material_id"))
+def _record_purchase(db: Session, m: Material, payload: dict, actor: str,
+                     source: str, workbook_key: str | None = None) -> Purchase:
     try:
         purchased_on = date.fromisoformat(str(payload.get("purchased_on") or date.today().isoformat()))
     except ValueError:
         raise invalid("采购日期格式应为 YYYY-MM-DD。") from None
     area_id = get(db, Area, payload["area_id"], "场景区").id if payload.get("area_id") else None
-    link = db.scalar(select(MaterialLink).where(MaterialLink.material_id == m.id, MaterialLink.archived_at.is_(None),
-                                                MaterialLink.url != "").order_by(MaterialLink.created_at))
+    selected = m.ordering_link if m.ordering else purchase_link_snapshot(default_purchase_link(db, m.id))
     p = Purchase(material_id=m.id, area_id=area_id, quantity=_quantity(payload.get("quantity", 1)),
                  unit=clean(payload.get("unit")) or DEFAULT_UNIT, purchased_on=purchased_on,
                  note=clean(payload.get("note"))[:5000], source=source, workbook_key=workbook_key, actor=actor,
-                 snapshot={"name": m.name, "spec": m.spec, "code": material_code(m), "url": link.url if link else ""})
+                 snapshot={"name": m.name, "spec": m.spec, "code": material_code(m),
+                           "url": selected["url"] if selected else "",
+                           "link_id": selected["id"] if selected else None,
+                           "link_inferred": bool(selected and selected.get("inferred")),
+                           "link_selected": bool(m.ordering and selected and not selected.get("inferred"))})
     db.add(p)
     db.flush()
     audit(db, "material", m.id, "purchase_recorded", actor, purchase=str(p.id), quantity=str(p.quantity))
     return p
+
+
+def close_order(db: Session, m: Material, actor: str, **evidence) -> None:
+    selected = m.ordering_link
+    m.ordering = False
+    m.ordering_link = None
+    m.version += 1
+    m.updated_at = now()
+    audit(db, "material", m.id, "ordering_completed", actor, ordering_link=selected, **evidence)
+
+
+def record(db: Session, payload: dict, actor: str, source: str = "manual", workbook_key: str | None = None) -> Purchase:
+    m = resolve(db, payload.get("material_id"))
+    db.refresh(m, with_for_update=True)
+    p = _record_purchase(db, m, payload, actor, source, workbook_key)
+    if m.ordering:
+        entries = coverage.by_material(db, {m.id}).get(m.id, [])
+        if coverage.material_status(entries) == "covered":
+            close_order(db, m, actor, purchase=str(p.id))
+    return p
+
+
+def complete_order_from_photo(db: Session, m: Material, photo: StoredFile, actor: str, *,
+                              entries: list[coverage.Coverage] | None = None, historical: bool = False) -> bool:
+    """Confirm arrival in the same transaction as the photo upload. Caller locks the material."""
+    if not m.ordering or m.archived_at or m.unsuitable or m.reusable or photo.role != "instance":
+        return False
+    if photo.material_id == m.id and photo.purchase_id:
+        return False
+    if entries is None:
+        entries = coverage.by_material(db, {m.id}).get(m.id, [])
+    outstanding = sum((c.outstanding for c in entries), Decimal(0))
+    db.flush()
+    purchase_id = None
+    if outstanding > 0 or not entries:
+        p = _record_purchase(db, m, {
+            "purchased_on": photo.created_at.astimezone(BEIJING).date(),
+            "quantity": outstanding if entries else 1,
+            "unit": entries[0].unit if entries else DEFAULT_UNIT,
+            "area_id": m.purchase_area_id,
+            "note": "历史实例照片确认到货" if historical else "上传实例照片确认到货",
+        }, actor, "photo")
+        p.snapshot = {**p.snapshot, "arrival_photo_id": str(photo.id), "historical": historical}
+        if not photo.purchase_id:
+            photo.purchase_id = p.id
+        purchase_id = str(p.id)
+    close_order(db, m, actor, photo=str(photo.id), purchase=purchase_id, historical=historical)
+    return True
+
+
+def lock_photo_material(db: Session, material: Material) -> Material | None:
+    # Match split and box assignment lock order when a child upload can update its parent.
+    parent = db.get(Material, material.parent_material_id, with_for_update=True) if material.parent_material_id else None
+    db.refresh(material, with_for_update=True)
+    return parent if parent and parent.id == material.parent_material_id else None
+
+
+def complete_group_order_from_photo(db: Session, parent: Material, photo: StoredFile, actor: str) -> bool:
+    if not parent.ordering or parent.archived_at or parent.merged_into_id:
+        return False
+    children = child_photo_tiles(db, {parent.id}).get(parent.id, [])
+    if children and all(child["role"] == "instance" for child in children):
+        return complete_order_from_photo(db, parent, photo, actor)
+    return False
+
+
+def complete_uploaded_photo(db: Session, material: Material, photo: StoredFile, actor: str,
+                            parent: Material | None) -> bool:
+    own_order = complete_order_from_photo(db, material, photo, actor)
+    group_order = complete_group_order_from_photo(db, parent, photo, actor) if parent else False
+    return own_order or group_order
 
 
 def void(db: Session, purchase_id, reason: str, actor: str) -> Purchase:
@@ -230,6 +314,28 @@ def void(db: Session, purchase_id, reason: str, actor: str) -> Purchase:
     p.voided_at, p.void_reason = now(), clean(reason)[:2000]
     audit(db, "material", p.material_id, "purchase_voided", actor, purchase=str(p.id), reason=p.void_reason)
     return p
+
+
+def receipt_links(snapshot: dict) -> list[dict]:
+    url = snapshot.get("url")
+    if url:
+        basis = "inferred" if snapshot.get("link_inferred") else "selected" if snapshot.get("link_selected") else "recorded"
+        return [{"url": url, "specification": "", "basis": basis}]
+    source = snapshot.get("source") or {}
+    if source.get("url"):
+        return [{"url": source["url"], "specification": source.get("specification", ""), "basis": "selected"}]
+
+    links = {}
+    for item in snapshot.get("purchase_sources") or []:
+        if url := item.get("url"):
+            spec = item.get("specification") or ""
+            links[(url, spec)] = {"url": url, "specification": spec, "basis": "workbook"}
+    for variant in snapshot.get("purchase_variants") or []:
+        spec = variant.get("specification") or ""
+        for url in variant.get("urls") or []:
+            if url:
+                links[(url, spec)] = {"url": url, "specification": spec, "basis": "workbook"}
+    return list(links.values())
 
 
 def purchases(db: Session, material_id: UUID | None = None, limit: int = 200) -> list[dict]:
@@ -255,6 +361,8 @@ def purchases(db: Session, material_id: UUID | None = None, limit: int = 200) ->
              if p.area_id else None, "quantity": num(p.quantity), "unit": p.unit, "purchased_on": p.purchased_on,
              "note": p.note, "source": p.source, "actor": p.actor, "voided": p.voided_at is not None,
              "void_reason": p.void_reason, "photos": photos.get(p.id, []), "created_at": p.created_at,
+             "purchase_url": (p.snapshot or {}).get("url"), "link_inferred": bool((p.snapshot or {}).get("link_inferred")),
+             "purchase_links": receipt_links(p.snapshot or {}),
              "edits": edits.get(p.id, 0)}
             for p in rows]
 

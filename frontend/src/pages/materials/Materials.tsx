@@ -3,11 +3,11 @@ import { useNavigate, useSearchParams } from "react-router";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ExternalLink, Inbox, Package, Plus, Search, SlidersHorizontal } from "lucide-react";
 import { api } from "@/lib/api";
-import { useDebounced, useMeta } from "@/lib/hooks";
+import { useAreas, useDebounced, useMeta } from "@/lib/hooks";
 import type { MaterialFacets, MaterialSummary, Page as PageData } from "@/lib/types";
 import { Page, PageHeader } from "@/shell/Shell";
-import { Badge, Button, Empty, Input, Pagination, Segmented, Skeleton, Tip } from "@/ui/core";
-import { ChipGroup, FacetList, FilterTag } from "@/ui/facets";
+import { Badge, Button, Empty, Input, Pagination, Segmented, Select, Skeleton, Tip } from "@/ui/core";
+import { AreaFilterRail, ChipGroup, FilterTag } from "@/ui/facets";
 import { CategoryGlyph } from "@/ui/glyphs";
 import { Popover } from "@/ui/overlay";
 import { DuplicateBadge, PoseBadge, PurchaseBadge } from "@/ui/status";
@@ -25,6 +25,7 @@ export function MaterialsPage() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const { data: meta } = useMeta();
+  const { data: areas } = useAreas();
   const get = (k: string) => params.get(k) ?? "";
   const set = (patch: Record<string, string | null>) => {
     const next = new URLSearchParams(params);
@@ -39,10 +40,16 @@ export function MaterialsPage() {
 
   const active = { category: get("category"), purchase: get("purchase"), structure: get("structure"), pose: get("pose"),
     manager: get("manager"), review: get("review") };
+  const scene = get("scene");
+  const area = get("area") || areas?.find((item) => item.scenes.some((child) => child.id === scene))?.id || "";
+  const currentArea = areas?.find((item) => item.id === area);
+  const currentScene = currentArea?.scenes.find((item) => item.id === scene);
+  const setPlace = (nextArea: string, nextScene: string) => set({ area: nextArea, scene: nextScene });
   const archived = get("archived") === "1";
   // Duplicates (merged into another material) stay listed, marked with the material they reuse.
   const duplicates = get("dup") === "only" ? "only" : archived ? "" : "include";
-  const base = { q: query, archived, duplicates, ...Object.fromEntries(Object.entries(active).filter(([, v]) => v)) };
+  const base = { q: query, archived, duplicates, area_id: area, scene_id: scene,
+    ...Object.fromEntries(Object.entries(active).filter(([, v]) => v)) };
   const filters = { ...base, sort: get("sort") || "code", page: Number(get("page") || 1), page_size: 50 };
   const { data, isLoading } = useQuery({ queryKey: ["materials", filters], placeholderData: keepPreviousData,
     queryFn: () => api.get<PageData<MaterialSummary>>("/api/materials", filters) });
@@ -55,7 +62,8 @@ export function MaterialsPage() {
   const sum = (facet: Counted) => Object.values(facets?.[facet] ?? {}).reduce((a, b) => a + b, 0);
   const structureName = (c: string) => meta?.structures.find((s) => s.code === c)?.name ?? c;
   const managers = Object.entries(facets?.manager ?? {}).filter(([m]) => m).sort((a, b) => b[1] - a[1]);
-  const panelActive = [active.structure, active.pose, active.manager, archived ? "1" : "", duplicates === "only" ? "1" : ""].filter(Boolean).length;
+  const panelActive = [active.category, active.review, active.structure, active.pose, active.manager,
+    archived ? "1" : "", duplicates === "only" ? "1" : ""].filter(Boolean).length;
 
   return (
     <>
@@ -71,27 +79,33 @@ export function MaterialsPage() {
       </PageHeader>
       <Page className="grid items-start gap-6 lg:grid-cols-[188px_1fr]">
         <aside className="sticky top-4 hidden max-h-[calc(100vh-2rem)] overflow-y-auto pb-2 lg:block">
-          <FacetList title="分类" value={active.category} onChange={(v) => set({ category: v || null, review: null })}
-            allCount={facets ? sum("category") : undefined}
-            options={(meta?.categories ?? []).map((c) => ({ value: c.code, label: c.name, hint: c.definition, icon: <CategoryGlyph code={c.code} size="xs" />,
-              count: facets ? count("category", c.code) : undefined }))} />
-          {!!facets?.review && (
-            <button type="button" onClick={() => set({ review: active.review ? null : "1" })}
-              className={`mt-3 flex w-full items-center justify-between rounded-lg border border-dashed px-2.5 py-1.5 text-[12.5px] ${active.review ? "border-amber-400 bg-amber-50 text-amber-800" : "border-line text-ink-2 hover:bg-sunken"}`}>
-              分类待确认<span className="num">{facets.review}</span>
-            </button>
-          )}
+          <AreaFilterRail areas={areas} area={area} scene={scene} onChange={setPlace} />
         </aside>
 
         <div className="min-w-0 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
+            <Select aria-label="场景区" value={area} className="!w-auto max-w-full lg:hidden"
+              onChange={(e) => setPlace(e.target.value, "")}>
+              <option value="">全部场景区</option>
+              {areas?.filter((item) => !item.archived).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </Select>
+            {!!currentArea?.scenes.length && <Select aria-label="子场景" value={scene} className="!w-auto max-w-full lg:hidden"
+              onChange={(e) => setPlace(area, e.target.value)}>
+              <option value="">全部子场景</option>
+              {currentArea.scenes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </Select>}
             <div className="relative w-72">
               <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
               <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="名称、编号、别名、规格…" className="pl-9" />
             </div>
-            <Popover align="start" className="w-[440px] space-y-4"
+            <Popover align="start" className="max-h-[var(--radix-popover-content-available-height)] w-[440px] max-w-[calc(100vw-1.5rem)] space-y-4 overflow-y-auto"
               trigger={<Button icon={<SlidersHorizontal className="size-4" />}>
                 筛选{panelActive ? <Badge tone="accent" className="ml-0.5">{panelActive}</Badge> : null}</Button>}>
+              <ChipGroup title="物料品类" value={active.category} onChange={(v) => set({ category: v || null, review: null })}
+                options={(meta?.categories ?? []).map((c) => ({ value: c.code, label: c.name, hint: c.definition,
+                  icon: <CategoryGlyph code={c.code} size="xs" />, count: facets ? count("category", c.code) : undefined }))} />
+              {(!!facets?.review || !!active.review) && <ChipGroup value={active.review} onChange={(v) => set({ review: v || null })}
+                options={[{ value: "1", label: "分类待确认", count: facets?.review }]} />}
               <ChipGroup title="结构" value={active.structure} onChange={(v) => set({ structure: v || null })}
                 options={(meta?.structures ?? []).map((s) => ({ value: s.code, label: s.name, count: facets ? count("structure", s.code) : undefined }))} />
               <ChipGroup title="pose" value={active.pose} onChange={(v) => set({ pose: v || null })}
@@ -102,6 +116,8 @@ export function MaterialsPage() {
                 onChange={(v) => set({ archived: v === "archived" ? "1" : null, dup: v === "dup" ? "only" : null })}
                 options={[{ value: "archived", label: "只看已归档" }, { value: "dup", label: "只看重复物料", count: facets?.duplicates }]} />
             </Popover>
+            {area && <FilterTag onRemove={() => setPlace("", "")}>{currentArea?.name ?? "场景区"}</FilterTag>}
+            {scene && <FilterTag onRemove={() => setPlace(area, "")}>{currentScene?.name ?? "子场景"}</FilterTag>}
             {active.category && meta && <FilterTag onRemove={() => set({ category: null })}><CategoryGlyph code={active.category} size="xs" className="-ml-1.5 mr-0.5" />{meta.categories.find((c) => c.code === active.category)?.name}</FilterTag>}
             {active.review && <FilterTag onRemove={() => set({ review: null })}>分类待确认</FilterTag>}
             {active.structure && <FilterTag onRemove={() => set({ structure: null })}>{structureName(active.structure)}</FilterTag>}

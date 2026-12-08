@@ -178,3 +178,287 @@ def test_photo_archive_excludes_missing_text_and_archived_links(client, app, see
     assert result.status_code == 200, result.text
     assert listing(client, has_link=True) == []
     assert listing(client, include_all=True, has_link=True) == []
+
+
+
+def test_ordering_filter_combines_with_search_area_and_links_before_pagination(client, app, seed):
+    from uuid import UUID
+
+    from conftest import add_purchase
+    from taskhub.models import Material, PurchaseRequest
+
+    pending, ordering, no_link, covered = seed["m"]
+    with app.state.db.session() as db:
+        for material_id in seed["m"]:
+            material = db.get(Material, UUID(material_id))
+            material.photo_area_id = UUID(seed["a1"])
+            material.ordering = material_id != pending
+            material.spec = "同规格"
+            db.add(PurchaseRequest(material_id=material.id, quantity=1))
+    add_purchase(app, covered, 1)
+    response = client.post(f"/api/materials/{ordering}/links", json={"kind": "online", "url": "https://example.com/cup"})
+    assert response.status_code == 200, response.text
+
+    filters = {"area_id": seed["a1"], "q": "同规格", "purchase": "ordering", "page_size": 1}
+    result = client.get(REGISTRATIONS, params=filters).json()
+    assert result["total"] == 2
+    second_page = listing(client, **filters, page=2)
+    assert len(result["items"]) == len(second_page) == 1
+    assert {item["id"] for item in result["items"] + second_page} == {ordering, no_link}
+    assert all(item["purchase"]["status"] == "ordering" for item in result["items"] + second_page)
+    assert [item["id"] for item in listing(client, **filters, has_link=True)] == [ordering]
+    assert [item["id"] for item in listing(client, **filters, has_link=False)] == [no_link]
+    assert listing(client, purchase="ordering", include_all=True, q="剪刀") == []
+
+
+def test_append_single_child_preserves_existing_children_and_box(client, seed):
+    parent = register(client, "组合入库", area_id=seed["a1"]).json()
+    uri = f"/api/materials/{parent['id']}"
+    photo = _png(300, 300)
+
+    def split(uri, names, version):
+        return client.post(f"{uri}/split", data={"expected_version": version, "names": names},
+                           files=[("files", ("part.png", photo, "image/png")) for _ in names])
+
+    assert split(uri, ["第一项"], parent["version"]).status_code == 422
+    initial = split(uri, ["第一项", "第二项"], parent["version"])
+    assert initial.status_code == 200, initial.text
+    first = initial.json()["children"][0]
+    box_schedule = client.get("/api/materials/storage-boxes", params={"with_materials": True}).json()
+    box = box_schedule["boxes"][0]["code"]
+    boxed = client.patch(f"{uri}/child-boxes", json={
+        "storage_week": box_schedule["week"],
+        "boxes": [{"id": first["id"], "storage_box": box, "expected_version": first["version"]}],
+    })
+    assert boxed.status_code == 200, boxed.text
+
+    before = client.get(uri).json()
+    assert split(uri, ["第三项"], parent["version"]).status_code == 409
+    added = split(uri, ["第三项"], before["version"])
+    assert added.status_code == 200, added.text
+    child = added.json()["children"][0]
+    assert child["parent_material_id"] == parent["id"]
+    assert child["photo_area_id"] == seed["a1"]
+    assert child["storage_box"] is None
+    updated = client.get(uri).json()
+    after = updated["children"]
+    assert after[:-1] == before["children"]
+    assert after[-1]["id"] == child["id"]
+    photos = [client.get(f"/api/materials/{part['id']}").json()["photos"][0] for part in after]
+    expected_tiles = [
+        {"id": part["id"], "name": part["name"], "thumb": photo["thumb"], "url": photo["url"], "role": "instance"}
+        for part, photo in zip(after, photos, strict=True)
+    ]
+    assert updated["child_photos"] == expected_tiles
+    assert listing(client, area_id=seed["a1"], q=parent["code"])[0]["child_photos"] == expected_tiles
+    assert [item["id"] for item in listing(client, area_id=seed["a1"], q="第三项")] == [child["id"]]
+    assert split(f"/api/materials/{child['id']}", ["第四项", "第五项"], child["version"]).status_code == 422
+
+
+
+def test_material_home_reuses_photo_area_and_filters_by_task_scene(client, seed):
+    second_scene = client.post("/api/scenes", json={"area_id": seed["a1"], "name": "餐桌"}).json()["id"]
+    kitchen, dining, reassigned = seed["m"][:3]
+    for scene, materials in ((seed["s1"], [kitchen, reassigned]), (second_scene, [dining])):
+        result = client.post("/api/tasks", json=task_payload(
+            seed, action="save", scene_id=scene,
+            materials=[{"material_id": material, "quantity": 1} for material in materials],
+        ))
+        assert result.status_code == 200, result.text
+    response = client.patch(f"/api/materials/{reassigned}", json={"photo_area_id": seed["a2"]})
+    assert response.status_code == 200, response.text
+    registered = register(client, "新登记的厨房托盘", area_id=seed["a1"]).json()["id"]
+
+    def home(**filters):
+        response = client.get("/api/materials", params=filters)
+        assert response.status_code == 200, response.text
+        return {item["id"] for item in response.json()["items"]}
+
+    area = {"area_id": seed["a1"]}
+    assert home(**area) == {kitchen, dining, registered}
+    assert home(**area) == {item["id"] for item in listing(client, **area)}
+    assert home(**area, scene_id=seed["s1"], category="tools") == {kitchen}
+    assert home(scene_id=second_scene) == {dining}
+    assert home(area_id=seed["a2"], scene_id=seed["s1"]) == set()
+    response = client.get("/api/materials/facets", params=area | {"scene_id": seed["s1"]})
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == 1
+    assert response.json()["category"] == {"tools": 1}
+
+
+
+def test_ordering_photo_receipt_uses_saved_link_snapshot(client, app, seed):
+    from uuid import UUID
+
+    from taskhub.models import PurchaseRequest
+
+    ident = seed["m"][0]
+    uri = f"/api/materials/{ident}"
+    older_url, newer_url, edited_url = (f"https://example.com/{part}" for part in ("older", "newer", "replacement"))
+    for url in (older_url, newer_url):
+        response = client.post(f"{uri}/links", json={"url": url, "kind": "online"})
+        assert response.status_code == 200, response.text
+    detail = response.json()
+    assert [link["url"] for link in detail["links"]] == [newer_url, older_url]
+    with app.state.db.session() as db:
+        db.add(PurchaseRequest(material_id=UUID(ident), quantity=3))
+    response = client.patch(uri, json={"ordering": True, "expected_version": detail["version"]})
+    assert response.status_code == 200, response.text
+    selected = response.json()["ordering_link"]
+    assert selected["url"] == newer_url
+
+    response = client.put(f"{uri}/links/{selected['id']}", json={"url": edited_url, "kind": "online"})
+    assert response.status_code == 200, response.text
+    assert response.json()["ordering_link"] == selected
+    upcoming = client.get("/api/purchasing/overview", params={"status": "ordering"}).json()["items"][0]
+    assert upcoming["link"] == edited_url
+    assert upcoming["ordering_link"] == selected
+
+    photo = [("files", ("example.png", _png(300, 300), "image/png"))]
+    response = client.post(f"{uri}/photos?role=demo", files=photo)
+    assert response.status_code == 200 and not response.json()["order_completed"]
+    assert client.get(uri).json()["ordering"]
+    response = register(client, "补照片", link="", overwrite_material_id=ident, mode="supplement")
+    assert response.status_code == 200 and response.json()["order_completed"]
+    current = client.get(uri).json()
+    assert not current["ordering"] and current["purchase"]["status"] == "covered"
+    receipts = client.get("/api/purchasing/purchases", params={"material_id": ident}).json()
+    assert len(receipts) == 1
+    assert receipts[0]["source"] == "photo" and receipts[0]["quantity"] == 3
+    assert receipts[0]["purchase_url"] == newer_url and len(receipts[0]["photos"]) == 1
+    second = client.post(f"{uri}/photos", files=photo)
+    assert second.status_code == 200 and not second.json()["order_completed"]
+    assert len(client.get("/api/purchasing/purchases", params={"material_id": ident}).json()) == 1
+
+
+def test_direct_web_upload_confirms_order_with_explicit_link(client, app, seed):
+    from uuid import UUID
+
+    from taskhub.models import PurchaseRequest
+
+    ident = seed["m"][0]
+    uri = f"/api/materials/{ident}"
+    for value in ("first", "second"):
+        response = client.post(f"{uri}/links", json={"url": f"https://example.com/{value}", "kind": "online"})
+        assert response.status_code == 200, response.text
+    older = response.json()["links"][-1]
+    with app.state.db.session() as db:
+        db.add(PurchaseRequest(material_id=UUID(ident), quantity=1))
+    response = client.patch(uri, json={"ordering": True, "ordering_link_id": older["id"]})
+    assert response.status_code == 200 and response.json()["ordering_link"]["id"] == older["id"]
+    response = client.post(f"{uri}/photos", files=[("files", ("item.png", _png(300, 300), "image/png"))])
+    assert response.status_code == 200 and response.json()["order_completed"]
+    assert client.get(uri).json()["purchase"]["status"] == "covered"
+    receipts = client.get("/api/purchasing/purchases", params={"material_id": ident}).json()
+    assert receipts[0]["purchase_url"] == older["url"]
+
+
+def test_legacy_order_reconciliation_uses_only_newer_instance_photo(client, app, seed):
+    from datetime import timedelta
+    from uuid import UUID
+
+    from taskhub.models import AuditLog, Material, PurchaseRequest, StoredFile
+    from taskhub.reconcile_ordering import reconcile
+    from taskhub.services.materials import now
+
+    older, arrived = seed["m"][:2]
+    mark = now() - timedelta(days=2)
+    for ident in (older, arrived):
+        response = client.post(f"/api/materials/{ident}/photos",
+                               files=[("files", ("part.png", _png(300, 300), "image/png"))])
+        assert response.status_code == 200, response.text
+        with app.state.db.session() as db:
+            material = db.get(Material, UUID(ident))
+            material.ordering = True
+            photo = db.get(StoredFile, UUID(response.json()["ids"][0]))
+            photo.created_at = mark + timedelta(days=1 if ident == arrived else -1)
+            db.add(PurchaseRequest(material_id=material.id, quantity=2))
+            db.add(AuditLog(entity="material", entity_id=material.id, action="updated", created_at=mark,
+                            data={"changes": {"ordering": [False, True]}}))
+    with app.state.db.session() as db:
+        preview = reconcile(db)
+        assert preview["receipt_from_photo"] == preview["still_ordering"] == 1
+    assert client.get(f"/api/materials/{arrived}").json()["ordering"]
+    with app.state.db.session() as db:
+        assert reconcile(db, apply=True) == preview
+    assert client.get(f"/api/materials/{arrived}").json()["purchase"]["status"] == "covered"
+    assert client.get(f"/api/materials/{older}").json()["ordering"]
+    with app.state.db.session() as db:
+        assert reconcile(db)["receipt_from_photo"] == 0
+
+
+
+def test_historical_purchase_links_keep_saved_urls_and_workbook_variants(client, app, seed):
+    from datetime import date
+    from uuid import UUID
+
+    from taskhub.models import Purchase
+
+    ident = seed["m"][0]
+    with app.state.db.session() as db:
+        for source, snapshot in (
+            ("manual", {"url": "https://example.com/original"}),
+            ("workbook", {"source": {"url": "https://example.com/selected", "specification": "小号"}}),
+            ("workbook", {"purchase_sources": [{"url": "https://example.com/a", "specification": "A"}],
+                          "purchase_variants": [{"specification": "A", "urls": ["https://example.com/a"]},
+                                                {"specification": "B", "urls": ["https://example.com/b"]}]}),
+            ("legacy", {"source": None}),
+        ):
+            db.add(Purchase(material_id=UUID(ident), quantity=1, purchased_on=date.today(), source=source, snapshot=snapshot))
+    response = client.post(f"/api/materials/{ident}/links", json={"url": "https://example.com/current", "kind": "online"})
+    assert response.status_code == 200, response.text
+    rows = client.get("/api/purchasing/purchases", params={"material_id": ident}).json()
+    assert [row["purchase_links"] for row in rows] == [
+        [],
+        [{"url": "https://example.com/a", "specification": "A", "basis": "workbook"},
+         {"url": "https://example.com/b", "specification": "B", "basis": "workbook"}],
+        [{"url": "https://example.com/selected", "specification": "小号", "basis": "selected"}],
+        [{"url": "https://example.com/original", "specification": "", "basis": "recorded"}],
+    ]
+
+
+
+def test_purchase_fields_save_together_and_preserve_order_link(client, seed):
+    uri = f"/api/materials/{seed['m'][0]}"
+    first, latest, replacement = (f"https://example.com/{value}" for value in ("first", "latest", "replacement"))
+    for url in (first, latest):
+        response = client.post(f"{uri}/links", json={"kind": "online", "url": url})
+        assert response.status_code == 200, response.text
+    order = client.patch(uri, json={"ordering": True}).json()
+    response = client.patch(uri, json={"expected_version": order["version"],
+                                       "purchase_link_url": replacement, "notes": "采购备注同步保存"})
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    assert saved["version"] == order["version"] + 1
+    assert saved["notes"] == "采购备注同步保存"
+    assert [link["url"] for link in saved["links"]] == [replacement, first]
+    assert saved["links"][0]["id"] == order["ordering_link"]["id"]
+    assert saved["ordering_link"]["url"] == latest
+    response = client.patch(uri, json={"expected_version": order["version"], "purchase_link_url": "", "notes": ""})
+    assert response.status_code == 409
+    current = client.get(uri).json()
+    assert all(current[key] == saved[key] for key in ("version", "notes", "links", "ordering_link"))
+
+
+
+def test_split_photos_confirm_group_purchase_and_show_photo_badge(client, seed):
+    parent_id = seed["m"][0]
+    uri = f"/api/materials/{parent_id}"
+    request = client.post("/api/purchasing/requests", json={"material_id": parent_id, "quantity": 1})
+    assert request.status_code == 200, request.text
+    parent = client.patch(uri, json={"ordering": True}).json()
+    photo = _png(300, 300)
+    response = client.post(f"{uri}/split", data={"expected_version": parent["version"], "names": ["订书机", "钉子"]},
+                           files=[("files", ("part.png", photo, "image/png"))] * 2)
+    assert response.status_code == 200, response.text
+    assert response.json()["order_completed"]
+    detail = client.get(uri).json()
+    assert not detail["ordering"] and detail["purchase"]["status"] == "covered"
+    assert len(detail["photos"]) == 0 and len(detail["child_photos"]) == 2
+    parent_row = listing(client, include_all=True, q=parent["code"])[0]
+    assert parent_row["has_instance_photo"]
+    overview = client.get("/api/purchasing/overview", params={"status": "covered"}).json()["items"]
+    assert overview[0]["photo"] in {photo["thumb"] for photo in detail["child_photos"]}
+    assert overview[0]["has_instance_photo"]
+    receipts = client.get("/api/purchasing/purchases", params={"material_id": parent_id}).json()
+    assert len(receipts) == 1 and len(receipts[0]["photos"]) == 2
